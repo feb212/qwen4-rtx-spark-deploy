@@ -1,0 +1,21 @@
+{
+    "Quant":  "UD-Q4_K_XL",
+    "Ctx":  131072,
+    "KvDtype":  "fp8",
+    "KvBytesPerToken":  10560,
+    "BatchSize":  2048,
+    "UBatchSize":  512,
+    "Parallel":  1,
+    "Ngl":  999,
+    "MtpDraftNMax":  1,
+    "EngramMode":  "disk",
+    "EngramQuant":  "IQ4_NL",
+    "Thinking":  true,
+    "TopK":  20,
+    "MinP":  0,
+    "RepeatPenalty":  1,
+    "SmallQuantSampling":  false,
+    "GpuBudgetGb":  36,
+    "Mode":  "max-ctx",
+    "_Note":  "由 Save-QwsProfile 生成。手改后 Import-QwsProfile 会用同一张档位表复算可行性。"
+}

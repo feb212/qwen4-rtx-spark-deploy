@@ -1,0 +1,50 @@
+# 权重和引擎包体积太大，绝不入库
+*.gguf
+*.ggml
+*.safetensors
+*.zip
+*.tar.gz
+*.whl
+models/
+engines/
+scratch/
+cache/
+
+# 运行期产物
+logs/
+*.log
+*.pid
+state/
+*.state.json
+profile.saved.json
+
+# 本地配置（.example 版本才入库）
+.env
+config/profiles/*.json
+!config/profiles/*.example.json
+
+# Python（微调阶段）
+.venv/
+venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+wandb/
+runs/
+trainer_output/
+checkpoint-*/
+
+# Node（DSH）
+node_modules/
+.pnpm-store/
+.dsh-home/
+
+# PowerShell / 编辑器
+*.ps1.bak
+.vscode/
+.idea/
+
+# 系统
+.DS_Store
+Thumbs.db
+desktop.ini
