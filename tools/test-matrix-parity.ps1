@@ -44,6 +44,9 @@ $bashExe = $null
 foreach ($c in $candidates) { if ($c -and (Test-Path $c)) { $bashExe = $c; break } }
 if (-not $bashExe) {
     Warn '找不到 bash（可设 -Bash 或环境变量 QWS_BASH），跳过 Bash/PowerShell 档位一致性检查。'
+    # 给聚合器（tools/selftest.ps1）用的机器可读标记。它不能靠抓 Write-Host 来判断，
+    # 否则"没跑成"会被打印成 OK —— 那是比失败更糟的结果。
+    Write-Output 'QWS_SKIP: 无 bash'
     exit 0
 }
 Write-Host "[+ ] bash: $bashExe"
