@@ -59,6 +59,8 @@ Release 没有稳定直链，且官方没有确认静默首次安装参数，所
 「管理 dsh 命令… → 安装」注册当前用户的 `dsh` 命令，再开新终端：
 
 ```powershell
+# 默认安装目录；若 `install.ps1` 使用了自定义 `-InstallRoot`，改用它输出的 DSH_HOME 路径
+$env:DSH_HOME = Join-Path $env:LOCALAPPDATA 'qwen4-rtx-spark\dsh-home'
 dsh --profile web --no-open --port 3080  # 浏览器界面（原生 win-x64，ARM64 上跑 x64 模拟）
 dsh --profile headless '你好'             # 命令行
 ```

@@ -216,7 +216,7 @@ if ($Stage -eq 'serve') {
 Log "阶段 4/4：生成 DeepSeek Harness 本地配置并接入本地端点"
 # =====================================================================
 . (Join-Path $ROOT 'lib\Dsh.ps1')
-Install-QwsDsh -InstallRoot $InstallRoot -Port $Port -ModelRepo $ModelRepo -Quant $pro.Quant -DryRun:$DryRun
+$dshHome = Install-QwsDsh -InstallRoot $InstallRoot -Port $Port -ModelRepo $ModelRepo -Quant $pro.Quant -DryRun:$DryRun
 Ok "DSH 本地配置已生成；Desktop 需单独安装并注册 dsh 命令。"
 
 # =====================================================================
@@ -228,6 +228,7 @@ Write-Host @"
   推理端点     $servedUrl/v1        (OpenAI 兼容)
   DSH Web      dsh --profile web --no-open --port 3080
   DSH 单次任务 dsh --profile headless '你好'
+  DSH_HOME     `$env:DSH_HOME = '$dshHome'  （当前终端设置；自定义安装目录请用上方实际路径）
   DSH 本体     仍需从官方文档站取得 Windows 包并交互式安装（无稳定直链；静默首次安装参数未确认）：
                https://deepseek-harness.github.io/deepseek-harness/
                再在应用菜单「管理 dsh 命令… → 安装」，开新终端才能敲到 dsh

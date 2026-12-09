@@ -234,6 +234,8 @@
   4. `dsh --version` 有输出即成功；然后 `dsh --profile web --no-open --port 3080`。
   官方原话：*"命令复用 Desktop 已安装的运行时和普通 dsh CLI，**Desktop 应用关闭后也可以使用**"* ⇒
   **不需要装 node/npm**。Windows 是把命令注册到**当前用户 PATH**，所以换用户登录会敲不到。
+  运行本仓库生成的配置时，还要把 `DSH_HOME` 指向脚本输出的配置目录；默认安装根目录可用：
+  `$env:DSH_HOME = Join-Path $env:LOCALAPPDATA 'qwen4-rtx-spark\dsh-home'`。
   本仓库的 `install.ps1` 只生成 DSH 配置，不安装 Desktop；官方资料提到静默更新，但**没有确认首次安装的静默参数**，
   因此不要猜 `/S`，也不要把 DSH Desktop 当成无人值守步骤。安装面向当前用户，不会自动提权。
 - **仍找不到**：检查 `%APPDATA%\@deepseek-ai\dsh-desktop` 是否存在，并在「管理 dsh 命令…」里点「修复」；
