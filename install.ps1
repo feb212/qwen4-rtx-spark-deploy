@@ -5,13 +5,17 @@
 .DESCRIPTION
     这是整套件在 Windows 侧的主入口。按顺序做四件事，任何一步失败都立即停下并说明原因：
       0) 前置检查（页面文件 / CUDA 13.4 / ARM64 / 电源 / 磁盘）
-      1) 安装底座引擎（默认 = 官方 llama.cpp CUDA-Arm64 构建；只有 -Strata 才走 WSL2 linux-aarch64 的 Strata 路线，
-         因为 Strata 在 RTX Spark 上根本没有原生 Windows 版 —— 它的 install.ps1 硬性拒绝 Windows on ARM）
+      1) 安装底座引擎（默认 = **Strata 原生 Windows x64**：官方一等平台 windows-x86_64，
+         本机是 ARM64，经 x64 模拟安装运行，已实机验证可部署 Qwen4。
+         -Engine llama 退回 NVIDIA 一手验证过的 llama.cpp CUDA-Arm64 备胎。
+         两条路互斥，**绝不静默回退**）
       2) 下载 Qwen4-35B-A3B GGUF（量化档位由 lib/Hardware.ps1 按真实 carveout 推导）
       3) 安装 DeepSeek Harness（dsh）并写好指向本地端点的 provider 配置
 
-    为什么默认是 PowerShell 而不是 bash：RTX Spark 官方只支持 Windows 11 on Arm64，
-    NVIDIA 明确"Linux workloads require WSL2"。所以 .ps1 是主路径，.sh 是 WSL2 次路径。
+    为什么只有 PowerShell：RTX Spark 官方只支持 Windows 11 on Arm64，NVIDIA 明确
+    "Linux workloads require WSL2"，而 Strata 的签名发布物里**没有任何 aarch64 引擎**
+    ⇒ WSL2 路线装得上 Terminal 也跑不了模型。所以本套件只留 .ps1 一条路径，
+    原先的 .sh / WSL2 脚本已整体删除（LoRA 微调脚本除外，那本来就要在 Linux 侧跑）。
 
     需要 PowerShell 7（pwsh）。社区 install.ps1 在 PowerShell 5.1 上有引号 bug。
 
@@ -42,9 +46,17 @@ param(
     [string]$ProfileFile = '',
     [switch]$AllowNonSpark,
     [switch]$SkipFinetune,
-    # 可选底座：Strata 只可能跑在 WSL2 linux-aarch64（它自己的 install.ps1 硬性拒绝 Windows on ARM，
-    # v0.2.29 也没有 windows-arm64 资产）。默认不开，缺 WSL 前提时直接报中文错，不静默退回 llama.cpp。
+    # 底座选择。默认 strata = Strata 原生 Windows x64（官方一等平台 windows-x86_64，ARM64 上
+    # 经 x64 模拟运行，已实机验证可部署 Qwen4）。llama = NVIDIA 一手验证过的 llama.cpp 备胎。
+    [ValidateSet('strata', 'llama')]
+    [string]$Engine = 'strata',
+    # 旧写法兼容别名（等价 -Engine strata）。留着只为不砸老命令，新命令请用 -Engine。
     [switch]$Strata,
+    # Strata 细节：CLI 不在 PATH/候选目录里时用 -CliOverride 直接指；-SilentInstaller 走 NSIS /S
+    # （未实机验证）；-PrefetchEngine 预下并校验引擎包供 app 的 "I already have the file" 离线导入。
+    [string]$CliOverride = '',
+    [switch]$SilentInstaller,
+    [switch]$PrefetchEngine,
     [switch]$DryRun
 )
 
@@ -143,9 +155,17 @@ if ($Stage -eq 'prep') { Ok "prep 阶段完成。"; return }
 Log "阶段 1/4：安装底座引擎"
 # =====================================================================
 . (Join-Path $ROOT 'lib\Engine.ps1')
-Install-QwsEngine -InstallRoot $InstallRoot -Strata:$Strata -DryRun:$DryRun
-$engine = Get-State 'engine' 'llamacpp'
+# -Strata 是老命令的别名；只有用户没显式给 -Engine 时才对它生效。
+$engineArg = $Engine
+if ($Strata -and -not $PSBoundParameters.ContainsKey('Engine')) { $engineArg = 'strata' }
+Install-QwsEngine -InstallRoot $InstallRoot -Engine $engineArg -CliOverride $CliOverride `
+                  -SilentInstaller:$SilentInstaller -PrefetchEngine:$PrefetchEngine -DryRun:$DryRun
+$engine = Get-State 'engine' 'strata-windows'
 Ok "底座引擎：$engine"
+# 端口：llama-server 用 9931；Strata 的默认端点是 8080（官方文档）。用户显式给了 -Port 就听用户的。
+if ($engine -like 'strata*' -and -not $PSBoundParameters.ContainsKey('Port')) {
+    $Port = [int]$script:EngineConst.StrataPort
+}
 
 if ($Stage -eq 'engine') { Ok "engine 阶段完成。"; return }
 
@@ -162,11 +182,26 @@ if ($Stage -eq 'model') { Ok "model 阶段完成。"; return }
 Log "阶段 3/4：启动推理服务"
 # =====================================================================
 . (Join-Path $ROOT 'lib\Server.ps1')
-Start-QwsServer -ModelDir $ModelDir -ModelRepo $ModelRepo -Quant $pro.Quant -Profile $pro `
-                -Port $Port -BindHost $Host_ -InstallRoot $InstallRoot -DryRun:$DryRun
+$servedUrl = "http://${Host_}:$Port"
+switch ($engine) {
+    'strata-windows' {
+        # 原生 Windows 的 Strata：--no-tui 让服务留在后台，就绪判据只有 /health 的 loaded=true。
+        $cli = [string](Get-State 'strataCli' '')
+        if (-not $cli -and -not $DryRun) {
+            Die "profile.json 里没有 strataCli。先跑 -Stage engine；CLI 不在 PATH 里就加 -CliOverride 'C:\...\strata.exe'。"
+        }
+        if (-not $cli) { $cli = 'strata' }
+        $sr = Start-QwsStrataWindows -Cli $cli -Model $pro.Quant -DryRun:$DryRun
+        $servedUrl = $sr.Url
+    }
+    default {
+        Start-QwsServer -ModelDir $ModelDir -ModelRepo $ModelRepo -Quant $pro.Quant -Profile $pro `
+                        -Port $Port -BindHost $Host_ -InstallRoot $InstallRoot -DryRun:$DryRun
+    }
+}
 
 if ($Stage -eq 'serve') {
-    Ok "服务已在 http://${Host_}:$Port/v1 就绪。下一步：pwsh -File install.ps1 -Stage dsh"
+    Ok "服务已在 $servedUrl/v1 就绪。下一步：pwsh -File install.ps1 -Stage dsh"
     return
 }
 
@@ -182,12 +217,12 @@ Write-Host ''
 Ok '全部完成。'
 Write-Host @"
 
-  推理端点     http://${Host_}:$Port/v1        (OpenAI 兼容)
+  推理端点     $servedUrl/v1        (OpenAI 兼容)
   DSH Web      dsh web --no-open --port 3080
   DSH 单次任务 dsh --profile headless '你好'
   健康检查     pwsh -File scripts\07-healthcheck.ps1
   基准测试     pwsh -File scripts\06-bench.ps1
-  LoRA 微调    wsl -d Ubuntu-24.04 -- bash scripts/10-finetune.sh   (训练必须在 Linux 侧)
+  LoRA 微调    bash scripts/10-finetune.sh   (实验性：训练必须在 Linux 侧，产物 GGUF 拷回本机用 Strata 部署)
 
   实测吞吐请先跑 06-bench.ps1。仓库里所有 tok/s 数字都标了硬件来源，
   不要拿 128GB 机器的数字当预期（见 docs/UNVERIFIED.md）。

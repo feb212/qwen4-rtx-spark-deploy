@@ -8,7 +8,7 @@
       * Windows PowerShell 5.1 读取【无 BOM】的 UTF-8 脚本时按系统 ANSI 代码页解码，
         中文注释/字符串变乱码，并会破坏引号配对导致 ParserError。本仓库带中文，
         所以 .ps1 必须带 BOM（PowerShell 7 有无 BOM 都可以）。
-      * .sh 文件如果带 CRLF，在 WSL2/Linux 里报 `bad interpreter: /usr/bin/env bash^M`。
+      * .sh 文件如果带 CRLF，在 Linux 里报 `bad interpreter: /usr/bin/env bash^M`。
     不用 git 的 working-tree-encoding：它依赖本地 iconv 配置，多数 Windows 机器上
     `git add` 会直接失败。改为提交前运行本脚本。
 

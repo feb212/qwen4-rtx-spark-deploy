@@ -10,7 +10,12 @@
   **0x2E06**（5120 核，笔记本）。`lib\Hardware.ps1` 用这三个 ID 判断"你真的是 RTX Spark 吗"，
   不匹配就要求 `-AllowNonSpark`。**64GB 桌面 SKU 是否存在未核实**（见 UNVERIFIED C）。
 - **系统只有 Windows 11 on Arm64**。NVIDIA 官方口径：*"Linux workloads require WSL2"*。
-  这条决定了整个套件的形状：原生 Windows 跑 llama.cpp，其它一切（Strata、PyTorch、DSH）进 WSL2。
+  但这句话只约束"要跑 Linux 程序"的场景 —— **推理不需要 Linux**：Strata 有 `windows-x86_64`
+  一等平台（`latest.json` 的 platform 键），llama.cpp 有原生 `win-cuda-...-arm64` 包，
+  两者都已在 64GB 机器上实机跑通 Qwen4。所以本套件是**纯 PowerShell 的 Windows 原生部署**；
+  WSL2 路线已整体删除（签名 feed 里没有任何 `linux-aarch64` 引擎，装得上 Terminal 也跑不了模型）。
+  唯一还在 Linux 侧的是**实验性微调**（`scripts/10-finetune.sh` / `11-export-gguf.sh`，
+  在任意 Linux 机器/容器上训练，产物 GGUF 拷回本机部署）——因为 PyTorch 没有可用的 win-arm64 CUDA。
 - CPU：两个簇混布 **Cortex-X925(P) + Cortex-A725(E)**，顶配 10P+10E，L3 不对称。
   **坑：E 核先枚举且 P/E 交错编号**，"前 N 个核"这种直觉全选错。实测亲和性掩码：
   **E = `0x07C1F`，P = `0xF83E0`**（调研存档实测；绑核前先 `pwsh -File tools\selftest.ps1`
@@ -31,7 +36,7 @@
 | API | 它报的是什么 | 坑 |
 |---|---|---|
 | NVML `nvmlDeviceGetMemoryInfo_v2` | **只报 dedicated carve-out** | 你以为 GPU 只有 4GB，其实远不止 |
-| WSL2 `nvidia-smi` | **只报 carve-out** | 且在 Spark 上**把可用显存报错偏高**（llama.cpp #31670，Strata #8663 同现象）——别拿它规划，别拿它验收 |
+| `nvidia-smi` | **只报 carve-out** | 且在 Spark 上**把可用显存报错偏高**（llama.cpp #31670，Strata #8663 同现象）——别拿它规划，别拿它验收 |
 | `cudaMemGetInfo` | dedicated **+ shared** 之和 | 比 NVML "大"，但 shared 部分是系统内存的共享额度，不是白送的 |
 | Windows 任务管理器 | 系统内存视角 | 看不见 GPU 侧占用如何吃 commit |
 | **DXGI `DXGI_ADAPTER_DESC1.DedicatedVideoMemory`** | **固件 carve-out 的权威读数** | 本套件 `lib\Hardware.ps1` 以此为准，不从总内存推断 |
@@ -48,6 +53,41 @@
 64GB 机器的默认值没有一手数字，所以套件读 DXGI、不猜。NVIDIA 官方验证过的预设档位是
 **8/16/24/28/32/36/78/79 GB**：64GB 机器最高 36GB，**78/79 是 128GB 机器的档位**，
 在 64GB 上一律禁用（`ForbidAboveGb=48`）。
+
+### 2.1 三个内存区域，以及"显存调到 48GB"到底改了什麼
+
+NVIDIA 端口指南（*Managing Unified Memory Architecture*）把这块统一内存划成三个逻辑区域：
+
+| 区域 | 谁能碰 | 是否需要显存同步 |
+|---|---|---|
+| dedicated carve-out | GPU 独占 | 否 |
+| shared system memory | CPU 与 GPU 都能访问 | **是**（要显式同步才能被 GPU 访问） |
+| CPU-only memory | 只有 CPU | —（GPU 不可达） |
+
+官方对 shared 大小的定义是**派生量**，不是可调项（原话）：
+> *"The nominal shared system memory size is the post-carveout capacity minus 16 GB.
+> That value is clamped to a minimum of 50% and a maximum of 80% of the post-carveout capacity."*
+
+按这条公式自己算出来的数（**派生值，不是 NVIDIA 给的表**）：
+
+| carve-out | 剩余 | shared（算式值→钳位后） | CPU-only |
+|---|---|---|---|
+| 8 GB | 56 | 40 → 44.8（50% 地板） | 11.2 |
+| **36 GB（64GB 机官方最高档）** | 28 | 12 → **14**（50%） | **14** |
+| **48 GB（本机目标）** | 16 | 0 → **8**（50% 地板） | **8** |
+| 78 GB（128GB 机档位） | 50 | 34 → 40（80% 天花板） | 10 |
+
+三条必须记住的推论：
+
+1. **调高 carve-out 不是白送显存**，它是从 CPU 侧搬走的：48GB 档位下 CPU-only 只剩约 8GB。
+   engram mmap、KV offload、以及 OS/page-in 都靠这部分，**调过头反而更慢**。
+2. **谁住在 dedicated、谁住在 shared 不由你决定**（*Allocation placement is non-configurable*
+   — the driver determines whether memory resides in the dedicated or shared segment）。
+3. **口径别混着用**：`cudaMemGetInfo` = dedicated + shared 之和的预算；
+   `nvmlDeviceGetMemoryInfo_v2` = 只有 carve-out；DXGI 的两个字段才是真实的物理划分。
+   另外官方明确**不建议用 `cudaMallocManaged`**。
+
+调高的正确姿势与风险见 README 的 Tips 小节与 `scripts\00-prep-windows.ps1` 第 8 节。
 
 ## 3. 存储：裸盘很快，BitLocker 让它原形毕露
 
@@ -72,6 +112,22 @@
 - `[DGX Spark，仅供参考，勿套用]` DGX 侧的 tok/s（如论坛 t/391368 的 Qwen4 100.2 tok/s）
   来自 GB10 + 独立散热方案，与 N1X 笔记本功耗墙无关。
 
+### 4.1 电源模式与"别让机器睡着"
+
+NVIDIA 端口指南 *Power Management* 一节的三个事实：
+
+- 对 **AI 推理吞吐**，官方推荐 **Performance Mode**；**Balanced 也接受**；
+  功耗敏感的场景才用 Quiet。
+- **P0 状态只在插着交流电时才完全可用**，靠电池时 CPU/GPU 都会降频 ⇒ 本套件的供电检查因此是硬门槛。
+- x86_64 程序跑在 ARM64 上本身就有**指令模拟开销**（Prism）——Strata 的 Windows x64 路线就属于这类，
+  所以更要给足功耗，别一边用 x64 引擎一边跑 Quiet 档。
+
+睡/休眠则是另一类事故：35B 的权重几十 GB，加载要几十秒到几分钟，中途休眠 = 前功尽弃 +
+显存被换出后页文件暴涨；计划任务（`services\install-task.ps1`）配成无人值守后，
+"没人动键盘 → 睡着 → 服务消失"尤其常见。`scripts\00-prep-windows.ps1 -Apply` 会自动把
+接电时的待机/休眠/硬盘关闭设成"从不"；**显示器关闭故意保留**（掉不了性能，只是省屏幕电），
+要连显示器也不关就加 `-KeepMonitorOn`。想自己核对：`powercfg /requests` 看谁在阻止睡眠。
+
 ## 5. 计算路径上的两个静默炸弹
 
 1. **NVFP4 KV cache 在 sm_120/121 上静默出错。** 有无模型复现仓库
@@ -85,16 +141,20 @@
    带 `--undo` 可回滚）。相关开关：`VLLM_USE_BREAKABLE_CUDAGRAPH=0`、`VLLM_RTX_FP8_FUSED=1`、
    `PYTHONUTF8=1`。llama.cpp 路线不受此影响，这也是默认选它的原因之一。
 
-## 6. 软件生态的 Arm64 缺口（影响 WSL 之外的所有想法）
+## 6. 软件生态的 Arm64 缺口（决定"什么只能在 Linux 侧做"）
 
 - Windows Arm64 Python 轮子缺口，需源码构建：**cryptography、grpcio、PyArrow、tiktoken、OpenCV**。
-  tiktoken 要单独点名：Qwen4 参考 tokenizer 依赖它，这也是微调走 WSL 的又一个理由。
+  tiktoken 要单独点名：Qwen4 参考 tokenizer 依赖它，这也是微调只能留在 Linux 侧的又一个理由。
 - PyTorch 原生 win-arm64 CUDA 不可用：pytorch #190448（CMake 硬编码 `lib/x64`，open）、
   #208163/#206222（无 MSVC NEON ATen）、#206235（无 CPU 量化引擎）、#154260（PyPI 无 win-arm64 轮子）。
-- x64 应用/二进制在 Arm64 上靠 Prism 模拟，**Arm64 进程不能加载 x64 DLL**——Strata x64 模拟路线
-  因此不推荐，社区原生移植见 README §4。
-- Strata WSL2 前置：`linux-aarch64` CUDA13 引擎要求驱动 **≥580.65**、glibc **≥2.39**
-  （Ubuntu 24.04 起），引擎名 **strata-q4-lite**（发布物里没有 `strata-engine-*` 这种名字）。
+  ⇒ 微调脚本（实验性）只在 Linux 上跑，产物拷回本机。
+- x64 应用/二进制在 Arm64 上靠 Prism 模拟，**Arm64 进程不能加载 x64 DLL**。这条曾经把 Strata
+  的 x64 路线判了死刑，**实测推翻了这个推断**：Strata 的 Windows x64 版在 Spark 上安装、
+  启动、部署 Qwen4 全部正常（用户实机验证）。Prism 只翻译 CPU 指令，GPU 代码原生执行
+  （NVIDIA 端口指南 umacuda 一节），代价是 CPU 侧的模拟开销，**具体吞吐损失没有一手数字**。
+- Strata 原生 Windows 的前置：驱动 **≥580.65**（`strata-engine-0.1.73-windows-x86_64-cuda-cuda13`
+  清单里的 `min_driver`），setup.exe 装在当前用户下、**不需要管理员权限**（官方 INSTALL.md）。
+  引擎家族两个：`strata`（GGUF）与 `strata-q4-lite`（`.strata` packs）。
 
 ## 7. 套件如何把这些事实变成代码行为
 

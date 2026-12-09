@@ -1,13 +1,20 @@
 #!/usr/bin/env bash
 # =============================================================================
-# 11-export-gguf.sh —— 把 10-finetune.sh 训出的 adapter 导出成可服务的 GGUF
+# 11-export-gguf.sh —— 把 10-finetune.sh 训出的 adapter 导出成可服务的 GGUF（**实验性**）
+#
+# 本文件与 10-finetune.sh 都属于实验性路径：在**任意 Linux 机器/容器**上跑，产物拷回本机部署。
+#   （RTX Spark 上的 WSL2 路线已整体剔除，不要在这里跑 —— 官方 Strata feed 无 aarch64 引擎。）
 #
 # 为什么必须有这一步：llama.cpp **只能推理**（PR #33626），`conversion/qwen.py` 里
 #   根本没有 Qwen4 类 ⇒ **不存在 GGUF-LoRA**，不能"给现成 GGUF 打个适配器"。
 #   唯一路径是 HF safetensors → 训练 → 导出 GGUF。
 #
 # ⚠ 导出成功 ≠ 模型能用。GGUF 导出这条链路在 Qwen4 上没有任何公开的成功实测，
-#   导完必须回到 03-serve.sh 真加载 + 06-bench.sh 实测，才允许说"可用"。
+#   把 GGUF 拷回 RTX Spark 后，必须回到 Windows 侧真加载 + 实测：
+#     install.ps1 -Stage serve -Engine strata   （或 llama 备胎）真加载
+#     powershell -File scripts\07-healthcheck.ps1      看 /health 的 loaded:true
+#     powershell -File scripts\06-bench.ps1            实测
+#   三步都过了才允许说"可用"。
 #   另外 MTP 头在任何框架都不可训练，导出时按原始权重带上（Q4_K 0.49 ~ BF16 1.72GB）。
 #
 # 量化名只允许上游文档列出的四个：q4_k_m | q5_k_m | q8_0 | f16
@@ -164,9 +171,9 @@ fi
 # ---------------------------------------------------------------- 下一步
 warn '================ 导出完成 ≠ 可用 ================'
 warn 'Qwen4 的 GGUF 导出链路没有公开成功实测；下面三步全过才可以说"能用"。'
-warn '  1) scripts/03-serve.sh --model-file '"$OUT"'   （能真加载起来）'
-warn '  2) scripts/07-healthcheck.sh                     （/health 的 loaded:true，别信退出码）'
-warn '  3) scripts/06-bench.sh                           （实测；64GB 上没有任何公开的 tok/s 参考值）'
+warn '  1) 把 '"$OUT"' 拷回 RTX Spark，用 install.ps1 -Stage serve 起服务'
+warn '  2) powershell -File scripts\07-healthcheck.ps1   （/health 的 loaded:true，别信退出码）'
+warn '  3) powershell -File scripts\06-bench.ps1         （实测；64GB 上没有任何公开的 tok/s 参考值）'
 log '如果加载就 OOM：换更大胆的量化只会更糟，回到 10-finetune.sh 把 r / seq 降下来重训。'
 log '提醒：最后一个 GGUF 文件通常就是 engram 表（BF16 40.96 / Q8_0 21.76 / Q5_1 15.36 / IQ4_NL 11.52GB），'
 log '      分片数量不对时优先怀疑这里。'

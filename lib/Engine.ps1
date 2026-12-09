@@ -1,37 +1,68 @@
 ﻿<#
 .SYNOPSIS
-    底座引擎抽象层：默认 = 原生 Windows 的 llama.cpp CUDA-Arm64；Strata = 可选的 WSL2 linux-aarch64 路线。
+    底座引擎抽象层：默认 = Strata 原生 Windows x64（ARM64 上走 x64 模拟，已实机验证可部署 Qwen4）；
+    备胎 = 原生 llama.cpp CUDA-Arm64（NVIDIA 一手 pin）。WSL2 路线已整体剔除（跑不通，证据见下）。
 
 .DESCRIPTION
-    【为什么默认底座必须是 llama.cpp，不可能是 Strata】（一手核查 2026-12-08，源：Niko1221/Strata v0.2.29 的
-     install.ps1 / release 资产 / docs / issue tracker）
-      * Strata 自己的 install.ps1 **硬性拒绝** Windows on ARM，原文：
-        "this computer ($arch) is a Windows on ARM PC. Strata needs an NVIDIA or AMD graphics card
-         and has no engine for ARM processors"（它检查 PROCESSOR_ARCHITEW6432 / PROCESSOR_ARCHITECTURE）。
-      * v0.2.29 的 release 资产里**没有任何 windows-arm64 行** —— control / engine / feed 都没有。
-        #4579 (open) [Engine] ARM64 Windows (RTX Spark) 无原生引擎；#7395 (open) 无 Windows ARM64 桌面 app。
-      * ⇒ 本机（RTX Spark 64GB = N1X / sm_121 / Windows 11 on Arm64 / 64GB LPDDR5X 统一内存）上
-        `Get-Command strata`、`%LOCALAPPDATA%\Programs\Strata\strata.exe` 这些东西**根本不可能存在**。
-        旧版本 Engine.ps1 探测它们属于死代码，只会给用户"装了但没用"的错觉，已全部删除。
-      * ⇒ RTX Spark 上 Strata 的正路**只有 WSL2 linux-aarch64**（#7395 原文：
-        "Via WSL2, Strata already runs ARM-native on this machine"）。Prism x64 模拟不推荐；
-        社区移植 zackyangzeqi-spec/strata-n1x-Zackyzq（preview v0.2.8-n1x.1）**未签名**、
-        control 层仍是模拟 x64 Python、"clean-machine installation remain unverified" ⇒ 不进默认路径。
-      * llama.cpp 是这台机器上唯一 NVIDIA 一手验证过的推理路径：NVIDIA local-ai-inference-recipes
-        直接 pin llama.cpp b11901（最低 b11370），并给出 35B-A3B 档完整启动命令 + min_vidmem_gb=34。
-        所以 llama.cpp 是默认底座，这一点不许回退。
+    【底座选择：默认 Strata 原生 Windows x64】（2026-12-09 一手核查，**推翻了本文件旧版本的核心结论**）
+     旧版本这里写的是「默认必须是 llama.cpp，Strata 在这台机器上根本没有原生 Windows 版，
+     Get-Command strata 不可能存在，正路只有 WSL2 linux-aarch64」。**那是错的**，作废并改正如下。
+     （一手源：Niko1221/Strata v0.2.29 的 latest.json / install-manifest.txt / 签名 feed /
+      docs/INSTALL.md / docs/QWEN4_35B.md / app/desktop/src-tauri/tauri.conf.json / install.ps1 源码）
 
-    【Strata（WSL2）路线的三条硬约束】
-      1) 前提：linux-aarch64 CUDA13 引擎要求 NVIDIA 驱动 >= 580.65 且 glibc >= 2.39
-         （Ubuntu 24.04 / DGX OS 7）。缺任一条直接报中文错并写明补法，**绝不静默回退**。
-         Strata 安装本身只要 curl|wget + tar + sha256sum，**不需要管理员权限，不写 $HOME 之外**；
-         它自带的 GPU 检测纯属装饰（nvidia-smi → lspci → system_profiler），**不参与选引擎**，
+      * Strata 的官方一等平台是 **windows-x86_64**。latest.json 的平台键只有三个：
+        windows-x86_64 / linux-x86_64 / darwin-aarch64；windows-x86_64 那一行就是
+        Strata-0.2.29-windows-x64-setup.exe（104398241 B，sha256 ee51b93df5ef…c72d29）。
+        docs/INSTALL.md 原文：
+        "Windows: run Strata-0.2.29-windows-x64-setup.exe. It installs for your user and needs no
+         administrator rights."
+      * RTX Spark 是 ARM64 + Windows 11 on Arm，官方**没有** windows-arm64 资产，但 **x64 版经 Prism
+        模拟装上后可以正常跑模型 —— 用户已在这台机器上实测通过**（双击 setup.exe 安装，
+        Qwen4 跑在 strata-engine-0.1.73-windows-x86_64-cuda-cuda13 上）。
+        旧结论把「没有 arm64 资产」直接当成「不能用」，属于错误外推。
+      * 旧结论的第二个错误来源：社区一键脚本 install.ps1 的**架构门禁**。原文（L103-106 语义）：
+        $arch 先取 PROCESSOR_ARCHITEW6432、取不到才取 PROCESSOR_ARCHITECTURE，然后
+        if ($arch -ne 'AMD64') { Die "this computer ($arch) is a Windows on ARM PC. Strata needs an
+        NVIDIA or AMD graphics card and has no engine for ARM processors, so it could not run a model here" }。
+        这是**脚本层的判定，不是产品不支持**；作者「ARM 机器没有可用 N/A 卡」的前提对 RTX Spark 不成立。
+        它优先读 PROCESSOR_ARCHITEW6432，x64 模拟进程下也可能仍被拒 ⇒ **验证过的路线是官方 setup.exe，
+        不是 install.ps1**。⇒ 本套件永远不去跑那个 install.ps1，也永远不照抄它的架构判定。
+      * Qwen4 到底用哪个引擎（docs/QWEN4_35B.md 原文）：
+        "Qwen4-35B-A3B is the first public model on the qwen4exp architecture at the q4_lite shape."
+        同一篇把引擎明确分成两套：
+          - **strata**            ← GGUF 构建（Unsloth UD-* / ISTA-DASLab GSQ-RCO-*）
+          - **strata-q4-lite**    ← .strata 构建（Compact / Balanced / Ultra）
+        ⇒ 本套件下载的是 **UD-* GGUF**，正确引擎是**通用 strata 引擎**
+          = strata-engine-0.1.73-windows-x86_64-cuda-cuda13（drv>=580.65，
+            archs: sm_75 sm_86 sm_89 sm_120 compute_120 —— **没有 sm_121**，靠 compute_120 PTX JIT，实测可跑），
+          与用户实机报告一致。
+        ⇒ 旧版本那句「Qwen4 的引擎名是 strata-q4-lite，**没有** strata-engine-* 这种资产」是**双重错误**：
+          strata-engine-* 大量存在；strata-q4-lite-* 在 feed 的 **shape_engines** 段（按 shape 的专用引擎），
+          通用 engine 段里 windows/cuda13 就是 strata-engine-0.1.73。
+      * WSL2 路线**已整体剔除**（用户实测"跑不通" + 下面的铁证）：签名 feed 六个段
+        （app/control/engine/shape_engines/dsv41/drafters）里出现过的平台只有
+        **linux-x86_64 / windows-x86_64 / macos-arm64** —— **没有任何 aarch64 引擎**。
+        control 曾有 linux-aarch64（install-manifest.txt: strata-control-0.1.77-linux-aarch64.tar.gz），
+        但**引擎一个都没有** ⇒ WSL2 linux-aarch64 顶多装上 Terminal/Control，**跑不了模型**。
+        ⇒ 本套件不再保留任何 WSL2 代码路径：要在这台机器上跑模型，只有原生 Windows 这一条路
+          （默认 Strata 原生 x64，备胎 llama.cpp CUDA-Arm64）。
+      * 备胎 llama.cpp 依然有价值，不要删：它是这台机器上唯一 **NVIDIA 一手验证**过的推理路径
+        （NVIDIA local-ai-inference-recipes 直接 pin llama.cpp b11901、最低 b11370，
+         给出 35B-A3B 档完整启动命令 + min_vidmem_gb=34）。Strata 出问题时 -Engine llama 退回它。
+        **绝不静默回退** —— 静默回退会让用户以为自己在跑 Strata。
+
+    【Strata 启动的三条硬约束】
+      1) 引擎/驱动门槛：windows-x86_64 的 cuda13 引擎 min_driver.nvidia = 580.65，低于它就是起不来。
+         Strata 自带的 GPU 检测纯属装饰（nvidia-smi → lspci → system_profiler），**不参与选引擎**，
          也**没有 --cuda 开关**（cuda12/cuda13 由 Control 的 driver_floor.py 自己挑）。
-      2) 起步必须小：#8663 (open, 阻塞) —— RTX Spark N1X 的 WSL 下 0.2.28 跑 UD-Q8_K_XL @256K
-         被加载进 *Shared* GPU memory，约 96s 时 `strata serve: prefill: the token id buffer (out of memory)`；
-         而且 WSL2 的 nvidia-smi 在 Spark 上把空闲显存报得虚高（内存记账另一坑见 #4579：
+         ⇒ 排查"起不来"先核驱动版本，别信它自己的 GPU 自检输出。
+      2) 起步必须小：#8663 (open) —— RTX Spark N1X 上 0.2.28 跑 UD-Q8_K_XL @256K 被加载进
+         *Shared* GPU memory，约 96s 时 `strata serve: prefill: the token id buffer (out of memory)`
+         （原始报告的环境是 WSL，但"被分到 Shared 段 → prefill OOM"这条机理是统一内存的通病）；
+         而且 nvidia-smi 在 Spark 上把空闲显存报得虚高（内存记账另一坑见 #4579：
          "Windows reports about 64 GiB of system RAM while CUDA reports about 110 GiB of VRAM"）。
-         ⇒ 本套件的 Strata 路线默认 UD-Q4_K_XL + 64K ctx + k8v4 + --ple q4，并在启动前 Warn。
+         ⇒ 本套件的 Strata 路线默认 UD-Q4_K_XL + 64K ctx + k8v4 + --ple q4，并在启动前 Warn；
+           显存口径一律以 DXGI 的 DedicatedVideoMemory 为准（见 lib/Hardware.ps1），不信 nvidia-smi。
       3) 就绪判据只能是 /health 里的 "loaded": true（或 `strata runtime verify --profile N --load
          --wait 300 --output json`、`strata serve --ready-file`）。
          **永远不许拿 strata launch 的退出码当就绪判据** —— 它可以只把模型下载完就 exit 0，
@@ -48,7 +79,8 @@
       * --ple-io 在 STRATA_SERVE_IGNORED 里 —— Control 会把它从 serve 启动里剥掉（除非 AMD 的 STRATA_HALO_Q4=1）。
         NVIDIA 侧对策：run-config env 用 STRATA_PLE_AUTO_MMAP=1 / STRATA_PLE_AUTO_RAM=0，
         并用 `strata launch ... --plan --output json` 核对它**真的到了引擎**。
-      * Qwen4 的引擎名是 **strata-q4-lite**（**没有** strata-engine-* 这种资产）。
+      * Qwen4 + GGUF（UD-*/GSQ-RCO-*）用**通用 strata 引擎**；strata-q4-lite 只服务 .strata 格式
+        （Compact/Balanced/Ultra），别拿它跑 GGUF。两套都叫"Qwen4 引擎"，选错就是起不来。
 
     【64GB 统一内存上的三条禁令】
       --ple-io ram / --ple q8 / --kv fp16 一律禁止。DGX Spark（GB10，**与本机不同机器**）的实测铁证：
@@ -72,26 +104,43 @@
 Set-StrictMode -Version Latest
 
 $script:EngineConst = @{
-    # ---- llama.cpp（默认底座；NVIDIA 一手 pin）----
+    # ---- llama.cpp（**备胎**底座；NVIDIA 一手 pin）----
     PinLlamaBuild = 11901
     MinLlamaBuild = 11370
     CudaVer       = '13.4'
 
-    # ---- Strata（只走 WSL2 linux-aarch64）----
+    # ---- Strata 原生 Windows x64（默认底座；2026-12-09 一手核查 + 用户实机验证）----
+    StrataWinVersion   = '0.2.29'
+    StrataSetupAsset   = 'Strata-0.2.29-windows-x64-setup.exe'
+    StrataSetupUrl     = 'https://github.com/Niko1221/Strata/releases/download/v0.2.29/Strata-0.2.29-windows-x64-setup.exe'
+    StrataSetupSha256  = 'ee51b93df5ef0d445b1226ab2429ac0eabbe085385381bc356b684cd36c72d29'
+    StrataSetupSize    = 104398241
+    # 引擎组件（**不是安装器**；docs/INSTALL.md：这些 archive 是 components, not installers）
+    StrataEngineAsset  = 'strata-engine-0.1.73-windows-x86_64-cuda-cuda13.tar.gz'
+    StrataEngineUrl    = 'https://github.com/Niko1221/Strata/releases/download/v0.2.29/strata-engine-0.1.73-windows-x86_64-cuda-cuda13.tar.gz'
+    StrataEngineSha256 = '565f9ef08481ea807edc19f9ea6f9b30356758089c0eb2bf6265e84c3379b186'
+    StrataEngineSize   = 513439435
+    StrataEngineDriver = '580.65'    # 该引擎的 min_driver.nvidia，低于它就是起不来
+    StrataEngineArchs  = 'sm_75 sm_86 sm_89 sm_120 compute_120'   # 无 sm_121 ⇒ 靠 compute_120 PTX JIT
+    StrataControlAsset = 'strata-control-0.1.78-windows-x86_64.zip'
+    StrataControlSha256= '012ab7bbba0b38a5f1fec7d7a5bf902e6d3828bca35d6c20148a8f5cfc59ec0d'
+    StrataControlSize  = 63667055
+    # 官方文档给的路径表（INSTALL.md）：桌面状态 ~/.strata 或 STRATA_HOME
+    StrataComponentsDir= '%LOCALAPPDATA%\Strata\components'   # 引擎组件（Windows）
+    StrataTerminalDir  = '%LOCALAPPDATA%\Strata\terminal'     # Terminal 文件在 components 旁边
+
+    # ---- Strata（通用常量）----
     StrataRepo        = 'Niko1221/Strata'
-    StrataCheckedVer  = '0.2.29'          # 核查所用版本；该版本无任何 windows-arm64 资产
-    StrataInstallSh   = 'https://github.com/Niko1221/Strata/releases/latest/download/install.sh'
-    StrataEngineName  = 'strata-q4-lite'  # Qwen4 的引擎；不存在 strata-engine-* 资产
+    StrataCheckedVer  = '0.2.29'          # 核查所用版本；feed 里只有 x86_64/Apple 平台，无任何 aarch64 引擎
+    StrataEngineName  = 'strata'          # GGUF（UD-*/GSQ-RCO-*）用通用引擎；.strata 格式才用 strata-q4-lite
+    StrataQ4LiteName  = 'strata-q4-lite'  # 只服务 .strata pack（Compact/Balanced/Ultra）
     StrataFamily      = 'qwen4-35b-a3b'   # FAMILY 常量逐字
     StrataPort        = 8080              # 默认端点。**不是 9931** —— 9931 是本套件 llama-server 的端口
     StrataHealthUrl   = 'http://127.0.0.1:8080/health'
     StrataModel       = 'UD-Q4_K_XL'      # 起步档（vram_min_gib 22.0，PLE Q4）
-    StrataCtx         = 65536             # 故意不是 256K：#8663 WSL 下 Q8/256K prefill OOM
+    StrataCtx         = 65536             # 故意不是 256K：#8663 的 Q8/256K prefill OOM 就是 256K 档炸的
     StrataKv          = 'k8v4'            # 故意不是 fp16：64GB 上 fp16 KV 被禁
     StrataPle         = 'q4'              # 64GB 统一内存算不到 Q8_0，钉死 q4
-    WslDistroDefault  = 'Ubuntu-24.04'
-    MinWslDriver      = '580.65'          # linux-aarch64 CUDA13 引擎的驱动下限
-    MinGlibc          = '2.39'            # Ubuntu 24.04 / DGX OS 7
     ReadyTimeoutSec   = 900               # 首次要读几十 GB，慢是正常的
     HealthProbeSec    = 5                 # 对应事实里那条 curl -s -m 5
 }
@@ -219,117 +268,361 @@ function Install-QwsLlamaCpp {
 }
 
 # =====================================================================
-# WSL2 层：Strata 在 RTX Spark 上唯一的落点
+# Strata 原生 Windows x64 层：默认底座路径
+#   依据（文件头有逐字引用）：Strata 官方一等平台是 windows-x86_64；RTX Spark 是 ARM64 +
+#   Windows 11 on Arm，官方没有 windows-arm64 资产，但 x64 版经 Prism 模拟**实机可部署模型**。
+#   装的是官方 setup.exe（Tauri NSIS，installMode=currentUser，无需管理员）。
+#   永远不要跑社区 install.ps1 —— 它的架构门禁（$arch -ne 'AMD64' 就 Die）会误拒这台机器。
 # =====================================================================
 
-function Invoke-QwsWsl {
+function Expand-QwsPath {
     <#
     .SYNOPSIS
-        在指定 WSL 发行版里跑一条 sh 命令，返回 @{ ExitCode; Out; Err; Lines }。
+        展开 %VAR% 形式的环境变量。常量表里存的是官方文档原文（%LOCALAPPDATA%\Strata\components），
+        用的时候才展开 —— 直接 Join-Path 会把 "%LOCALAPPDATA%" 当普通目录名。
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([Parameter(Mandatory)][string]$Path)
+    return [Environment]::ExpandEnvironmentVariables($Path)
+}
+
+function Test-QwsFileDigest {
+    <#
+    .SYNOPSIS
+        校验下载物：先比大小再算 sha256（几百 MB 的包，大小不符就别白算一遍哈希）。
     .DESCRIPTION
-        三个真实坑都在这里兜住：
-          1) wsl.exe 默认输出 UTF-16LE，PowerShell 抓回来是"字 间 夹 NUL"的乱码。新版（2.0.4+）认
-             WSL_UTF8=1；in-box 版不认 ⇒ 再兜一层把 NUL 剔掉。中文行仍可能乱码，所以我们只解析
-             ASCII 字段（发行版名 / 版本号 / 路径），乱码行只当辅助信息。
-          2) install.ps1 里 $ErrorActionPreference='Stop'，而原生命令往 stderr 写一行就会被包成
-             ErrorRecord 抛出来 —— nvidia-smi / strata 的告警恰好走 stderr。这里临时降到 Continue，
-             把 stdout/stderr 分开收，由调用方看 ExitCode。
-          3) 命令一律经 `sh -lc`，这样 /etc/profile + ~/.profile 的 PATH（含 ~/.local/bin）才生效。
-             **不要在 Command 里写双引号**：PS 5.1 把内嵌双引号传给原生 exe 时会被弄坏。
-    #>
-    [CmdletBinding()]
-    [OutputType([pscustomobject])]
-    param(
-        [Parameter(Mandatory)][string]$Distro,
-        [Parameter(Mandatory)][string]$Command
-    )
-    $exe = Get-Command wsl.exe -ErrorAction SilentlyContinue
-    if (-not $exe) {
-        Die '没找到 wsl.exe。先启用 WSL2 并装 Ubuntu 24.04：wsl --install --web-download 然后 wsl --install -d Ubuntu-24.04。'
-    }
-    $prev = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    $env:WSL_UTF8 = '1'
-    $raw = @()
-    $code = -1
-    try {
-        $raw = & $exe.Source -d $Distro -- sh -lc $Command 2>&1
-        $code = $LASTEXITCODE
-    } finally {
-        $ErrorActionPreference = $prev
-    }
-    $so = New-Object System.Collections.Generic.List[string]
-    $se = New-Object System.Collections.Generic.List[string]
-    foreach ($l in @($raw)) {
-        if ($null -eq $l) { continue }
-        $s = ("$l") -replace "`0", ''
-        if ($l -is [System.Management.Automation.ErrorRecord]) { $se.Add($s) } else { $so.Add($s) }
-    }
-    return [pscustomobject]@{
-        ExitCode = $code
-        Lines    = $so.ToArray()
-        Out      = ($so.ToArray() -join "`n").Trim()
-        Err      = ($se.ToArray() -join "`n").Trim()
-    }
-}
-
-function Get-QwsWslDistroList {
-    <#
-    .SYNOPSIS
-        返回本机已安装的 WSL 发行版（Name/State/Version）；没有 wsl 或一个都没装则返回空数组。
-    #>
-    [CmdletBinding()]
-    [OutputType([pscustomobject[]])]
-    param()
-    $exe = Get-Command wsl.exe -ErrorAction SilentlyContinue
-    if (-not $exe) { return @() }
-    $prev = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    $env:WSL_UTF8 = '1'
-    $raw = @()
-    $code = -1
-    try {
-        $raw = & $exe.Source -l -v 2>&1
-        $code = $LASTEXITCODE
-    } finally {
-        $ErrorActionPreference = $prev
-    }
-    if ($code -ne 0) { return @() }   # 一个发行版都没有 / WSL 未启用时 wsl.exe 返回非 0 并打帮助
-    $list = New-Object System.Collections.Generic.List[object]
-    foreach ($line in @($raw)) {
-        $s = ("$line") -replace "`0", ''
-        if ($s -notmatch '\S') { continue }
-        if ($s -match '^\s*Name\s+State\s+Version') { continue }
-        $c = @($s -split '\s{2,}' | Where-Object { $_ -match '\S' })
-        if ($c.Count -lt 3) { continue }
-        $ver = 0
-        [void][int]::TryParse($c[2].Trim(), [ref]$ver)
-        $list.Add([pscustomobject]@{ Name = $c[0].Trim(); State = $c[1].Trim(); Version = $ver })
-    }
-    return $list.ToArray()
-}
-
-function Test-QwsVersionAtLeast {
-    <#
-    .SYNOPSIS
-        纯函数：比较点分版本号（'580.65.06' vs '580.65'）。解析不出来一律算不满足。
+        返回 $true/$false，不抛异常；不符时把实际值打出来，方便区分"下坏了"和"上游换了包"。
+        上游换包（改了 sha 没改版本号）是真实风险 ⇒ 提示用户去核对官方 latest.json，别自己改常量。
     #>
     [CmdletBinding()]
     [OutputType([bool])]
     param(
-        [string]$Actual,
-        [string]$Minimum
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$Sha256,
+        [long]$Size = 0
     )
-    if ([string]::IsNullOrWhiteSpace($Actual)) { return $false }
-    if ([string]::IsNullOrWhiteSpace($Minimum)) { return $true }
-    $ma = [regex]::Match($Actual, '\d+(\.\d+)*')
-    $mm = [regex]::Match($Minimum, '\d+(\.\d+)*')
-    if (-not $ma.Success) { return $false }
-    if (-not $mm.Success) { return $false }
-    $va = New-Object Version $ma.Value
-    $vb = New-Object Version $mm.Value
-    return ($va -ge $vb)
+    if (-not (Test-Path -LiteralPath $Path)) { return $false }
+    if ($Size -gt 0) {
+        $len = (Get-Item -LiteralPath $Path).Length
+        if ($len -ne $Size) {
+            Warn "大小不符：$Path 实际 $len B，官方清单 $Size B。多半是下载中断 —— 删掉重下；若重下仍不符，去核对官方 latest.json 是否换了包。"
+            return $false
+        }
+    }
+    $h = (Get-FileHash -Path $Path -Algorithm SHA256).Hash
+    if ("$h" -ine $Sha256) {
+        Warn "SHA256 不符：$Path 实际 $h，官方清单 $Sha256。别用这个文件。"
+        return $false
+    }
+    return $true
 }
+
+function Get-QwsStrataCli {
+    <#
+    .SYNOPSIS
+        找 Windows 侧的 strata CLI；找不到返回 $null（不抛，让调用方决定怎么报）。
+    .DESCRIPTION
+        官方文档只承诺"装完请开新终端"（PATH 由安装器写），**没有**公布固定 exe 名/目录
+        ⇒ 只能按来历清楚的候选探测，探不到就明说，绝不假装装好了。
+        坑：安装器写的是注册表里的 PATH，**当前进程的 PATH 不会自动更新** ⇒
+        必须先合并 HKCU/HKLM 的 Path 再找，否则刚装完一定"找不到"。
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([string]$InstallRoot = '')
+    $names = @('strata.exe', 'strata.cmd', 'strata')
+    foreach ($n in $names) {
+        $c = Get-Command $n -ErrorAction SilentlyContinue
+        if ($c -and $c.Source) { return $c.Source }
+    }
+    $extra = @()
+    foreach ($hive in 'HKCU:\Environment', 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment') {
+        try {
+            $p = (Get-ItemProperty -Path $hive -Name Path -ErrorAction SilentlyContinue).Path
+            if ($p) { $extra += @($p -split ';' | Where-Object { $_ }) }
+        } catch { }
+    }
+    foreach ($d in ($extra | Sort-Object -Unique)) {
+        foreach ($n in $names) {
+            $f = Join-Path $d $n
+            if (Test-Path -LiteralPath $f) { return $f }
+        }
+    }
+    # 候选目录：前两条是 INSTALL.md 路径表原文；后面是 Tauri NSIS currentUser 的常规落点
+    #（后者本套件未逐字核对 ⇒ TODO 现场核对：确认 strata.exe 的真实名字与目录）
+    $cand = @(
+        (Expand-QwsPath $script:EngineConst.StrataTerminalDir),
+        (Expand-QwsPath $script:EngineConst.StrataComponentsDir),
+        (Join-Path $env:LOCALAPPDATA 'Strata\terminal'),
+        (Join-Path $env:LOCALAPPDATA 'Strata\components'),
+        (Join-Path $env:LOCALAPPDATA 'Programs\Strata'),
+        (Join-Path $env:LOCALAPPDATA 'Programs\Strata\terminal')
+    )
+    if ($InstallRoot) { $cand += (Join-Path $InstallRoot 'strata') }
+    foreach ($d in $cand) {
+        if (-not $d -or -not (Test-Path -LiteralPath $d)) { continue }
+        foreach ($n in $names) {
+            $f = Join-Path $d $n
+            if (Test-Path -LiteralPath $f) { return $f }
+        }
+        $hit = @(Get-ChildItem -LiteralPath $d -Filter 'strata*.exe' -File -Recurse -Depth 2 -ErrorAction SilentlyContinue |
+                 Where-Object { $_.Name -notmatch 'unins' } | Select-Object -First 1)
+        if ($hit.Count) { return $hit[0].FullName }
+    }
+    return $null
+}
+
+function Install-QwsStrataWindows {
+    <#
+    .SYNOPSIS
+        安装 Strata 原生 Windows x64（本套件的默认底座）。
+    .DESCRIPTION
+        下载官方 Strata-0.2.29-windows-x64-setup.exe → **先验 sha256 + 字节数**（钉死在
+        $script:EngineConst 里，一手来自 latest.json）→ 再启动安装。
+        安装器里**没有引擎**（docs/INSTALL.md：安装器不含引擎；strata-engine-*/strata-control-*
+        这些 archive 是 components, not installers）。首次启动时 app 会显示适配你显卡的引擎
+        与大小并给一个 Download 按钮；也支持"I already have the file"离线导入。
+        ⇒ 默认把引擎/模型下载交给 Strata 自己；-PrefetchEngine 时本套件只负责**代下并校验**到
+        downloads 目录，再由用户在 app 里"I already have the file"指过去 —— 我们**不**把 tar
+        直接塞进 components，因为 Strata 用 manifest_sha256 自己记账，硬塞会打乱它的版本管理。
+    .PARAMETER Silent
+        传 NSIS 的 /S 静默安装。NSIS 标准开关（tauri.conf.json 里 bundle.targets 含 nsis、
+        installMode=currentUser），但**本套件没有实机跑过这条** ⇒ UNVERIFIED。
+        默认交互式，正是用户实机验证过的那条路。
+    .PARAMETER PrefetchEngine
+        顺带把通用 strata 引擎包（GGUF 用的那个）下好并校验 sha256，供 app 离线导入。
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$InstallRoot,
+        [string]$CliOverride = '',
+        [switch]$Silent,
+        [switch]$Force,
+        [switch]$PrefetchEngine,
+        [switch]$DryRun
+    )
+    $ec = $script:EngineConst
+    $dl = Join-Path $InstallRoot 'downloads'
+
+    if ($CliOverride) {
+        if (-not (Test-Path -LiteralPath $CliOverride)) { Die "-CliOverride 指向的文件不存在：$CliOverride" }
+        Ok "使用指定的 strata CLI：$CliOverride"
+        return @{ Cli = $CliOverride; Installed = $true; EngineCache = '' }
+    }
+
+    $existing = Get-QwsStrataCli -InstallRoot $InstallRoot
+    if ($existing -and -not $Force) {
+        Ok "已检测到 strata CLI：$existing（要重装加 -Force）"
+        return @{ Cli = $existing; Installed = $true; EngineCache = '' }
+    }
+
+    $setup = Join-Path $dl $ec.StrataSetupAsset
+    if ($DryRun) {
+        Write-Host "[DRY] 下载 $($ec.StrataSetupUrl)" -ForegroundColor DarkGray
+        Write-Host "[DRY]   -> $setup（验 sha256 $($ec.StrataSetupSha256) 前 12 位 + 大小 $($ec.StrataSetupSize) B）" -ForegroundColor DarkGray
+        Write-Host "[DRY] 启动安装器$(if ($Silent) { ' /S（静默，UNVERIFIED）' } else { '（交互式：用户实机验证过的路线）' })" -ForegroundColor DarkGray
+        Write-Host "[DRY] 装完从注册表 PATH + 候选目录里找 strata CLI；引擎由 Strata 首启自下载" -ForegroundColor DarkGray
+        return @{ Cli = ''; Installed = $false; EngineCache = '' }
+    }
+
+    New-Item -ItemType Directory -Force -Path $dl | Out-Null
+    Enable-QwsTls12
+    if (-not (Test-QwsFileDigest -Path $setup -Sha256 $ec.StrataSetupSha256 -Size $ec.StrataSetupSize)) {
+        Run "下载 $($ec.StrataSetupAsset)（$([Math]::Round($ec.StrataSetupSize/1MB,1)) MB）" {
+            $ProgressPreference = 'SilentlyContinue'
+            Invoke-WebRequest -Uri $ec.StrataSetupUrl -OutFile $setup -UseBasicParsing
+        }
+        if (-not (Test-QwsFileDigest -Path $setup -Sha256 $ec.StrataSetupSha256 -Size $ec.StrataSetupSize)) {
+            Die "安装器校验不通过，拒绝执行。核对官方清单：gh api repos/$($ec.StrataRepo)/releases/latest（latest.json 的 windows-x86_64 行）。"
+        }
+    }
+    Ok "安装器校验通过：$setup"
+
+    Warn '接下来弹出 Strata 安装窗口：一路下一步即可（装进当前用户目录，不需要管理员）。'
+    Warn '安装器里**不含引擎**。装完首次启动时，Strata 会显示适配本机显卡的引擎和大小，点 Download 即可；'
+    Warn ("离线场景：用 app 里的 `"I already have the file`" 指向 {0}" -f (Join-Path $dl $ec.StrataEngineAsset))
+    $pr = $null
+    if ($Silent) {
+        Warn '正在用 /S 静默安装 —— 这条本套件未实机验证（UNVERIFIED）。失败就去掉 -Silent 走交互式。'
+        $pr = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru
+    } else {
+        $pr = Start-Process -FilePath $setup -Wait -PassThru
+    }
+    if ($pr.ExitCode -ne 0) { Warn "安装器退出码 $($pr.ExitCode)（NSIS 0 才算成功；非 0 先看上面的窗口）。" }
+
+    $cli = Get-QwsStrataCli -InstallRoot $InstallRoot
+    if (-not $cli) {
+        Die @"
+Strata 安装器已跑完，但没找到 strata CLI。可能原因与对策：
+  1) PATH 写进注册表了但当前进程没刷新 —— 请**开一个新终端**（官方文档原话）后重试：
+     strata --version
+  2) 安装目录不在我们的候选里 —— 用 -CliOverride 直接指给本套件：
+     install.ps1 -Stage engine -CliOverride 'C:\...\strata.exe'
+  3) 想看官方确切路径：strata 安装器打印过 terminal 目录；文件表见 docs/INSTALL.md
+     （引擎组件：%LOCALAPPDATA%\Strata\components，Terminal 在它旁边的 terminal 目录）。
+"@
+    }
+    Ok "strata CLI：$cli"
+
+    $cache = ''
+    if ($PrefetchEngine) {
+        $tar = Join-Path $dl $ec.StrataEngineAsset
+        if (-not (Test-QwsFileDigest -Path $tar -Sha256 $ec.StrataEngineSha256 -Size $ec.StrataEngineSize)) {
+            Run "下载引擎 $($ec.StrataEngineAsset)（$([Math]::Round($ec.StrataEngineSize/1MB,1)) MB）" {
+                $ProgressPreference = 'SilentlyContinue'
+                Invoke-WebRequest -Uri $ec.StrataEngineUrl -OutFile $tar -UseBasicParsing
+            }
+            if (-not (Test-QwsFileDigest -Path $tar -Sha256 $ec.StrataEngineSha256 -Size $ec.StrataEngineSize)) {
+                Die "引擎包校验不通过，拒绝使用：$tar"
+            }
+        }
+        Ok "引擎包已校验备用：$tar"
+        Warn ("驱动要求：该引擎 min_driver.nvidia >= {0}（低于它一定起不来）。" -f $ec.StrataEngineDriver)
+        Warn ("它编的是 {0} —— 没有 sm_121，靠 compute_120 的 PTX JIT 跑（实测可用）；首次加载会多花 JIT 时间。" -f $ec.StrataEngineArchs)
+        Warn "本套件没有把它塞进 components（Strata 用 manifest_sha256 自己记账）。用 app 的 I already have the file 指过去。"
+        $cache = $tar
+    }
+    return @{ Cli = $cli; Installed = $true; EngineCache = $cache }
+}
+
+function Get-QwsStrataWindowsLaunchPlan {
+    <#
+    .SYNOPSIS
+        生成 Windows 侧 strata launch 的参数表（**只用官方文档里出现过的旗标**）。
+    .DESCRIPTION
+        官方文档给过的脚本化用法（docs/INSTALL.md）：
+          strata launch --family <FAMILY> --model <档> --plan
+          strata launch --family <FAMILY> --model <档> --yes --no-tui
+          strata launch --status / --stop / strata connect
+        --no-tui 会把服务留在后台（文档原话），所以不需要我们自己 nohup。
+        端口：文档只说默认端点 http://127.0.0.1:8080，**没有**给 --port 的文档依据
+        ⇒ 我们不改端口，非 8080 一律 Warn 并要求现场核对（TODO 现场核对）。
+        绝不混进 llama.cpp 式旗标（--n-gpu-layers/-ot/--flash-attn 在 Strata 上不存在），
+        也绝不用 strata-q4-lite 的 no-op 旗标 —— 下面两道拦截会直接报错。
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Cli,
+        [string]$Model = $script:EngineConst.StrataModel,
+        [string]$Family = $script:EngineConst.StrataFamily,
+        [string]$DataDir = '',
+        [switch]$PlanOnly
+    )
+    $warns = @()
+    foreach ($bad in $script:StrataNotLlamaCpp) {
+        if ($Model -eq $bad -or $DataDir -eq $bad) { Die "Strata 上没有 '$bad' 这个旗标（它是 llama.cpp 的习惯），别照抄。" }
+    }
+    foreach ($bad in $script:StrataNoOpFlags) {
+        if ($Model -eq $bad -or $DataDir -eq $bad) { Die "'$bad' 在 Strata 上是被接受的空操作，写进启动命令只会骗自己。" }
+    }
+    foreach ($bad in $script:StrataNeverOn64Gb) {
+        if ($Model -match [regex]::Escape($bad) -or $DataDir -match [regex]::Escape($bad)) {
+            Die "'$bad' 在 64GB 统一内存上是禁令（锁 RAM 的大 PLE 表实测 ~9x decode 倒退）。"
+        }
+    }
+    if ($DataDir -and -not (Test-QwsAsciiPath -Path $DataDir)) {
+        Die "--data-dir 必须纯 ASCII（当前 '$DataDir'）。见 Niko1221/Strata#8132：PLE DirectFile 打不开非 ASCII 路径。"
+    }
+
+    $a = New-Object System.Collections.Generic.List[string]
+    $a.Add('launch')
+    $a.Add('--family'); $a.Add($Family)
+    $a.Add('--model');  $a.Add($Model)
+    if ($DataDir) { $a.Add('--data-dir'); $a.Add($DataDir) }
+    if ($PlanOnly) {
+        $a.Add('--plan'); $a.Add('--output'); $a.Add('json')
+        $warns += '只是出计划，不会启动服务。核对 expert/ple/kv/prefill 是否真到了引擎再上线。'
+    } else {
+        $a.Add('--yes'); $a.Add('--no-tui')
+        $warns += '就绪判据只能是 ' + $script:EngineConst.StrataHealthUrl + ' 里的 "loaded": true —— launch 的退出码不算判据（它可以只下完模型就 exit 0）。'
+        $warns += ('档位是推导值（UNVERIFIED）：起步 {0} / ctx {1} / kv {2} / ple {3}。先跑一次 --plan 再上线。' -f `
+                  $script:EngineConst.StrataModel, $script:EngineConst.StrataCtx, $script:EngineConst.StrataKv, $script:EngineConst.StrataPle)
+    }
+    # 注意：绝不能叫 $args —— 它是 PowerShell 自动变量，会静默吞掉参数（本套件踩过这个坑）。
+    $ArgList = @($a)
+    $quoted = ($ArgList | ForEach-Object { if ($_ -match '\s') { "'$_'" } else { $_ } }) -join ' '
+    return @{
+        Cli        = $Cli
+        Args       = $ArgList
+        CommandLine = "`"$Cli`" $quoted"
+        PlanCommand = "`"$Cli`" launch --family $Family --model $Model$(if ($DataDir) { " --data-dir '$DataDir'" }) --plan --output json"
+        HealthUrl  = $script:EngineConst.StrataHealthUrl
+        Endpoint   = ("http://127.0.0.1:{0}" -f $script:EngineConst.StrataPort)
+        Warnings   = @($warns)
+    }
+}
+
+function Start-QwsStrataWindows {
+    <#
+    .SYNOPSIS
+        在原生 Windows 上把 Strata 起起来，并**只按 /health 的 "loaded": true** 判就绪。
+    .DESCRIPTION
+        判据纪律：strata launch 可以只把模型下完就 exit 0 ⇒ 退出码永不作数，只看 /health。
+        --no-tui 让服务留在后台（文档原话），所以我们 Start-Process 之后立刻去轮询 /health。
+        起之前先 strata launch --status；超时给 strata launch --stop + 日志线索。
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Cli,
+        [string]$Model = $script:EngineConst.StrataModel,
+        [string]$DataDir = '',
+        [int]$TimeoutSec = $script:EngineConst.ReadyTimeoutSec,
+        [switch]$DryRun
+    )
+    $plan = Get-QwsStrataWindowsLaunchPlan -Cli $Cli -Model $Model -DataDir $DataDir
+    foreach ($w in @($plan.Warnings)) { Warn $w }
+    Write-Host "  命令：$($plan.CommandLine)" -ForegroundColor DarkGray
+    if ($DryRun) {
+        Write-Host "[DRY] 跳过实际启动（就绪判据：$($plan.HealthUrl) 里的 loaded=true）" -ForegroundColor DarkGray
+        return @{ Url = $plan.Endpoint; Ready = $false; Cli = $Cli }
+    }
+    if (-not (Test-QwsStrataHealthWindows -Url $plan.HealthUrl)) {
+        Run "strata launch --status（看是否已有实例在跑）" {
+            & $Cli launch --status 2>&1 | ForEach-Object { Write-Host "  $_" -ForegroundColor DarkGray }
+        }
+    } else {
+        Ok "已有实例在跑（$($plan.HealthUrl) loaded=true），跳过启动。"
+        return @{ Url = $plan.Endpoint; Ready = $true; Cli = $Cli }
+    }
+
+    Run '启动 strata launch（--yes --no-tui，服务留在后台）' {
+        Start-Process -FilePath $Cli -ArgumentList $plan.Args -WindowStyle Hidden | Out-Null
+    }
+    Log "等待 $($plan.HealthUrl) 出现 loaded=true（最长 ${TimeoutSec}s；首次要下引擎+模型、读几十 GB，慢是正常的）……"
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    while ((Get-Date) -lt $deadline) {
+        if (Test-QwsStrataHealthWindows -Url $plan.HealthUrl) {
+            Ok "Strata 就绪：$($plan.Endpoint)/v1（OpenAI 兼容；Anthropic 兼容的 /v1/messages 在**根**路径）"
+            return @{ Url = $plan.Endpoint; Ready = $true; Cli = $Cli }
+        }
+        Start-Sleep -Seconds 5
+    }
+    Die @"
+${TimeoutSec}s 内 /health 没出现 loaded=true。按顺序排查：
+  1) 看状态   & "$Cli" launch --status
+  2) 出计划   & "$Cli" $($plan.PlanCommand -replace '^"[^"]*" ','')
+     —— 计划里如果连引擎/模型都没解析出来，说明引擎还没装好（首次要在 app 里点 Download）。
+  3) 先停干净 & "$Cli" launch --stop   再重跑本步
+  4) 驱动门槛 & nvidia-smi 看驱动是否 >= $($script:EngineConst.StrataEngineDriver)（cuda13 引擎的 min_driver）
+  5) 仍无解   退回备胎底座：install.ps1 -Stage engine -Engine llama
+（记住：launch 的退出码不是就绪判据。）
+"@
+}
+
+function Stop-QwsStrataWindows {
+    <#
+    .SYNOPSIS
+        停掉后台的 Strata 服务（文档给的旗标是 strata launch --stop）。
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Cli)
+    Run 'strata launch --stop' {
+        & $Cli launch --stop 2>&1 | ForEach-Object { Write-Host "  $_" -ForegroundColor DarkGray }
+    }
+    Ok "已请求停止 Strata 服务。"
+}
+
 
 function Test-QwsAsciiPath {
     <#
@@ -344,342 +637,13 @@ function Test-QwsAsciiPath {
     return [bool][regex]::IsMatch($Path, '^[A-Za-z0-9._/\-]+$')
 }
 
-function Test-QwsWslStrataPrereq {
-    <#
-    .SYNOPSIS
-        Strata 走 WSL2 之前的真实体检：WSL 在不在、发行版在不在、架构是不是 aarch64、
-        glibc >= 2.39、WSL 里能不能看到 NVIDIA GPU、驱动 >= 580.65、安装器依赖齐不齐。
-    .OUTPUTS
-        @{ Ok; Distro; Arch; Glibc; Driver; GpuName; Reasons }。Reasons 里每条都是能直接照做的中文。
-    .NOTES
-        WSL2 的 nvidia-smi 在 Spark 上把空闲显存报得虚高（#8663），所以这里**只用** nvidia-smi
-        判断"看不看得到卡 + 驱动版本"，绝不拿它的 memory.free 做任何档位决策。
-    #>
-    [CmdletBinding()]
-    [OutputType([pscustomobject])]
-    param(
-        [string]$Distro = ''
-    )
-    $reasons = New-Object System.Collections.Generic.List[string]
-    $want = $Distro
-    if (-not $want) { $want = $script:EngineConst.WslDistroDefault }
-
-    $info = [pscustomobject]@{
-        Ok = $false; Distro = $want; Arch = ''; Glibc = ''; Driver = ''; GpuName = '';
-        Reasons = $reasons.ToArray()
-    }
-    if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) {
-        $reasons.Add('没有 wsl.exe：RTX Spark 上 Strata 只能跑在 WSL2 linux-aarch64（Strata 自己的 install.ps1 硬性拒绝 Windows on ARM，v0.2.29 也没有任何 windows-arm64 资产）。先执行 wsl --install --web-download，再 wsl --install -d Ubuntu-24.04。')
-        $info.Reasons = $reasons.ToArray()
-        return $info
-    }
-
-    $dists = @(Get-QwsWslDistroList)
-    if ($dists.Count -eq 0) {
-        $reasons.Add('WSL 里没有任何发行版（或 WSL 未启用）。执行 wsl --install -d Ubuntu-24.04 —— 必须是 24.04 这一档：linux-aarch64 CUDA13 引擎要求 glibc >= 2.39（Ubuntu 24.04 / DGX OS 7）且驱动 >= 580.65。')
-        $info.Reasons = $reasons.ToArray()
-        return $info
-    }
-    $pick = @($dists | Where-Object { $_.Name -eq $want }) | Select-Object -First 1
-    if (-not $pick) { $pick = @($dists | Where-Object { $_.Name -match 'ubuntu' }) | Select-Object -First 1 }
-    if (-not $pick) { $pick = @($dists) | Select-Object -First 1 }
-    $info.Distro = $pick.Name
-    if ($pick.Version -lt 2) {
-        $reasons.Add("发行版 $($pick.Name) 是 WSL$($pick.Version)。WSL1 用 Windows 内核翻译层，看不到 /dev/dri 里的 GPU，必须 WSL2：wsl --set-version $($pick.Name) 2。")
-    }
-
-    $arch = Invoke-QwsWsl -Distro $pick.Name -Command 'uname -m'
-    $info.Arch = $arch.Out
-    if ($arch.ExitCode -ne 0) {
-        $reasons.Add("在 WSL 里执行 uname -m 失败（$($arch.Err)）。先跑一次 wsl -d $($pick.Name) 确认发行版能正常起来。")
-    } elseif ($arch.Out -ne 'aarch64') {
-        $reasons.Add("$($pick.Name) 的架构是 $($arch.Out)，不是 aarch64。Strata 只有 linux-aarch64 引擎（RTX Spark 的 N1X 是 Arm64 SoC），x86_64 发行版走 Prism 模拟不推荐、且 clean-machine 安装未验证。重装一个 Arm64 的 Ubuntu 24.04：wsl --install -d Ubuntu-24.04。")
-    }
-
-    $gl = Invoke-QwsWsl -Distro $pick.Name -Command 'ldd --version | head -1'
-    $gm = [regex]::Match($gl.Out, '\d+\.\d+')
-    if ($gm.Success) { $info.Glibc = $gm.Value }
-    if (-not (Test-QwsVersionAtLeast -Actual $info.Glibc -Minimum $script:EngineConst.MinGlibc)) {
-        $reasons.Add("$($pick.Name) 的 glibc 是 '$($info.Glibc)'（读不到就算不合格），低于 $script:EngineConst.MinGlibc。CUDA13 的 linux-aarch64 引擎明确要求 glibc >= 2.39，也就是 Ubuntu 24.04 / DGX OS 7。用 wsl --install -d Ubuntu-24.04 换一个发行版，别在 22.04 上硬装。")
-    }
-
-    $smi = Invoke-QwsWsl -Distro $pick.Name -Command 'nvidia-smi --query-gpu=name,driver_version --format=csv,noheader'
-    if ($smi.ExitCode -ne 0 -or $smi.Out -notmatch '\S') {
-        $reasons.Add("WSL 里看不到 NVIDIA GPU（nvidia-smi 失败：$($smi.Err.Trim())）。驱动在 Windows 侧：装/升级到 >= $script:EngineConst.MinWslDriver 的 RTX Spark 驱动，它会自带 WSL 的 libcuda 与 /dev/dri 支持；**不要**在 WSL 里安装 Linux 版驱动，那会盖掉注入的库。装完 wsl --shutdown 再试。")
-    } else {
-        $parts = @($smi.Lines[0] -split ',')
-        if ($parts.Count -ge 1) { $info.GpuName = $parts[0].Trim() }
-        if ($parts.Count -ge 2) { $info.Driver = $parts[1].Trim() }
-        if (-not (Test-QwsVersionAtLeast -Actual $info.Driver -Minimum $script:EngineConst.MinWslDriver)) {
-            $reasons.Add("WSL 里 nvidia-smi 报的驱动是 '$($info.Driver)'，低于 linux-aarch64 CUDA13 引擎要求的 $script:EngineConst.MinWslDriver。在 Windows 侧升级 NVIDIA 驱动（不要装 Linux 驱动），然后 wsl --shutdown 重开。")
-        }
-        # 只提示，不参与判定：WSL2 的 nvidia-smi 在 Spark 上把空闲显存报虚高（#8663）
-    }
-
-    $dep = Invoke-QwsWsl -Distro $pick.Name -Command 'for c in curl tar sha256sum grep; do command -v $c >/dev/null 2>&1 || echo MISSING:$c; done'
-    $missing = @($dep.Lines | Where-Object { $_ -match '^MISSING:' } | ForEach-Object { $_.Substring(8) })
-    if ($missing.Count) {
-        $reasons.Add("$($pick.Name) 里缺安装器依赖：$($missing -join ', ')。执行 sudo apt-get update && sudo apt-get install -y curl coreutils grep（Strata 的 install.sh 只依赖 curl|wget + tar + sha256sum，不要管理员权限，也不写 `$HOME 之外）。")
-    }
-
-    $info.Reasons = $reasons.ToArray()
-    $info.Ok = ($reasons.Count -eq 0)
-    return $info
-}
-
-function Get-QwsStrata {
-    <#
-    .SYNOPSIS
-        Strata 是否可用 —— 在 RTX Spark 上这**只可能**是 WSL2 里的 linux-aarch64 版。
-    .OUTPUTS
-        WSL 内 strata 的绝对路径（install.sh 会软链到 $BIN_DIR/strata，默认 ~/.local/bin/strata）；
-        没有则 $null。
-    .NOTES
-        以前这个函数在 Windows 侧找 `strata` / `strata.exe` / %LOCALAPPDATA%\Programs\Strata\strata.exe。
-        那三条在本机上永远为假：Strata 自己的 install.ps1 硬性拒绝 Windows on ARM，v0.2.29 也
-        没有任何 windows-arm64 资产（#4579 / #7395）。若 Windows PATH 上真冒出一个 strata，
-        只能是未签名的社区移植或 x64 模拟件（"clean-machine installation remain unverified"），
-        一律不认，只提示。
-    #>
-    [CmdletBinding()]
-    [OutputType([string])]
-    param(
-        [string]$Distro = '',
-        [switch]$Quiet
-    )
-    foreach ($n in 'strata', 'strata.exe') {
-        $c = Get-Command $n -ErrorAction SilentlyContinue
-        if ($c) {
-            if (-not $Quiet) {
-                Warn "Windows 侧存在 $n（$($c.Source)）——RTX Spark 上 Strata 不可能有原生 Windows 版（Strata install.ps1 硬性拒绝 Windows on ARM；v0.2.29 无 windows-arm64 资产，#4579/#7395）。那只能是未签名社区移植或 x64 模拟件，本套件不使用它。"
-            }
-        }
-    }
-    $d = $Distro
-    if (-not $d) {
-        $d = $script:EngineConst.WslDistroDefault
-        $dists = @(Get-QwsWslDistroList)
-        $hit = @($dists | Where-Object { $_.Name -eq $d }) | Select-Object -First 1
-        if (-not $hit) {
-            $any = @($dists | Where-Object { $_.Name -match 'ubuntu' }) | Select-Object -First 1
-            if (-not $any) { $any = @($dists) | Select-Object -First 1 }
-            if ($any) { $d = $any.Name }
-        }
-    }
-    if (-not (Get-Command wsl.exe -ErrorAction SilentlyContinue)) { return $null }
-    $r = Invoke-QwsWsl -Distro $d -Command 'command -v strata'
-    if ($r.ExitCode -eq 0 -and $r.Out -match '^/\S+$') { return $r.Out }
-    # PATH 里没有不代表没装：非登录 shell 可能没带上 ~/.local/bin
-    $r2 = Invoke-QwsWsl -Distro $d -Command 'test -x $HOME/.local/bin/strata && readlink -f $HOME/.local/bin/strata'
-    if ($r2.ExitCode -eq 0 -and $r2.Out -match '^/\S+$') { return $r2.Out }
-    return $null
-}
-
-function Get-QwsStrataHome {
-    <#
-    .SYNOPSIS
-        取 WSL 里的 $HOME（--data-dir 要按它算，并且必须过 ASCII 检查）。
-    #>
-    [CmdletBinding()]
-    [OutputType([string])]
-    param([Parameter(Mandatory)][string]$Distro)
-    $r = Invoke-QwsWsl -Distro $Distro -Command 'printf %s $HOME'
-    if ($r.ExitCode -ne 0 -or $r.Out -notmatch '^/\S+$') {
-        Die "拿不到 WSL 发行版 $Distro 的 `$HOME（$($r.Err.Trim())）。先手动跑一次 wsl -d $Distro 完成初始化。"
-    }
-    return $r.Out
-}
-
-function Install-QwsStrataWsl {
-    <#
-    .SYNOPSIS
-        在 WSL 发行版里装 Strata 的 Terminal(Control)：官方 Linux 一行式安装器。
-    .DESCRIPTION
-        逐字照抄事实里的一行式：
-          curl -fsSL --connect-timeout 15 --max-time 120 <install.sh> -o install.sh && sh install.sh
-        install.sh 是 POSIX sh + set -eu、整个 body 在 main() 内 ⇒ 下载被截断会成语法错误而不是半装；
-        它会取 install-manifest.txt、下载 Terminal 包、做 SHA-256 校验、解到 $DATA_DIR/terminal/<version>，
-        再用签名 feed 自检（strata update --check --no-engine --feed），失败即删并退出。
-        它**不要管理员权限、不写 $HOME 之外**。装完只是 Terminal(Control)；
-        engine（strata-q4-lite）+ model 是之后 `strata launch` 按检测到的卡从签名 feed 下的。
-        安装器的 GPU 检测纯属装饰，**不选引擎**，也**没有 --cuda 参数**（cuda12/13 由 Control 的
-        driver_floor.py 自己按驱动版本挑）。
-    #>
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory)][string]$Distro,
-        [switch]$Force,
-        [switch]$DryRun
-    )
-    $existing = Get-QwsStrata -Distro $Distro -Quiet
-    if ($existing -and -not $Force) {
-        $v = Invoke-QwsWsl -Distro $Distro -Command "$existing --version"
-        Ok "Strata 已在 $Distro 里：$existing（核查版本 $($script:EngineConst.StrataCheckedVer)；version 输出：$(($v.Out -split "`n")[0])）"
-        return $existing
-    }
-    if ($DryRun) {
-        Write-Host "[DRY] wsl -d $Distro -- sh -lc 'curl -fsSL --connect-timeout 15 --max-time 120 $($script:EngineConst.StrataInstallSh) -o install.sh && sh install.sh'" -ForegroundColor DarkGray
-        Write-Host '[DRY] 装完只得到 Terminal(Control)；strata-q4-lite 引擎与模型由后续 strata launch 从签名 feed 下载' -ForegroundColor DarkGray
-        return $null
-    }
-    Log "在 $Distro 里安装 Strata（安装器只要 curl/tar/sha256sum，无需管理员，不写 `$HOME 之外）"
-    $sh = "curl -fsSL --connect-timeout 15 --max-time 120 $($script:EngineConst.StrataInstallSh) -o install.sh && sh install.sh"
-    $r = Invoke-QwsWsl -Distro $Distro -Command $sh
-    if ($r.ExitCode -ne 0) {
-        Die "Strata 安装失败（WSL $Distro，exit $($r.ExitCode)）。安装器是 set -eu，失败前不会留下半成品。stderr 尾部：`n$($r.Err)"
-    }
-    $p = Get-QwsStrata -Distro $Distro -Quiet
-    if (-not $p) {
-        Die "安装器返回 0 但 WSL 里找不到 strata。检查 $Distro 的 `$HOME/.local/bin 与 `$HOME/.strata（安装器把软链放 `$BIN_DIR，默认 ~/.local/bin）。"
-    }
-    Ok "Strata 已安装：$Distro -> $p"
-    return $p
-}
-
-function Get-QwsStrataLaunchPlan {
-    <#
-    .SYNOPSIS
-        纯函数：拼出 Strata 在 RTX Spark 上的启动计划（便于单测与 --dry-run）。
-    .DESCRIPTION
-        起点是"64GB 推荐预置"，而那是**推导值、非官方发布配置 ⇒ UNVERIFIED**；
-        所有 --set 的键名都要用 `strata launch ... --plan --output json` 核对是否真到了引擎。
-        刻意保守（不是 Q8_K_XL、不是 256K ctx）：#8663 在 WSL 下 Q8/256K 会 prefill OOM，
-        而 WSL2 的 nvidia-smi 又把空闲显存报虚高。
-    #>
-    [CmdletBinding()]
-    [OutputType([pscustomobject])]
-    param(
-        [string]$Distro = '',
-        [string]$Model = $script:EngineConst.StrataModel,
-        [string]$Ctx = [string]$script:EngineConst.StrataCtx,
-        [string]$Kv = $script:EngineConst.StrataKv,
-        [string]$Ple = $script:EngineConst.StrataPle,
-        [int]$Port = $script:EngineConst.StrataPort,
-        [string]$DataDir = '',
-        [string[]]$ExtraArgs = @()
-    )
-    $warns = New-Object System.Collections.Generic.List[string]
-    $d = $Distro
-    if (-not $d) { $d = $script:EngineConst.WslDistroDefault }
-
-    # 模型档：GGUF_QUANTS 里的 Unsloth 档 + 原生 pack 三档，别的直接拒
-    $ok = @('UD-Q2_K_XL', 'UD-Q3_K_XL', 'UD-Q4_K_XL', 'UD-Q5_K_XL', 'UD-Q6_K_XL', 'UD-Q8_K_XL',
-            'Compact', 'Balanced', 'Ultra')
-    if ($ok -notcontains $Model) {
-        Die "未知 Strata 模型档 '$Model'。可用：$($ok -join ', ')（Unsloth UD-* 走 GGUF，Compact/Balanced/Ultra 是 strata-q4-lite 的原生 pack）。"
-    }
-    # 64GB 禁令：Q8_K_XL 不在这里硬拒（用户可能自己算过预算），但 --ple q8 / --kv fp16 一定拒
-    if ($Model -eq 'UD-Q8_K_XL') {
-        $warns.Add('UD-Q8_K_XL 的 vram_min_gib 是 60.0，且 #8663 就是 WSL 下 Q8/256K 的 prefill OOM（加载进了 Shared GPU memory）。真要用就从更短的 ctx 起，并盯着是否 OOM。')
-    }
-    if ($Ple -ne 'q4') {
-        Die "64GB 统一内存上 --ple 只能是 q4（Control 的判据 Q8 if weights+ple+WORK+kv <= pool-8.0 else Q4 在这台机器上永远算不到 Q8_0）。已拒绝 --ple $Ple。"
-    }
-    if ($Kv -eq 'fp16') {
-        Die "64GB 上禁用 --kv fp16（相对 int8 还会改变若干答案）。可用：int8 / q4_0 / k8v4。"
-    }
-    if ($Ctx -match '^\d+$' -and [int]$Ctx -gt 131072) {
-        Die "context=$Ctx 太大：起步档是 $($script:EngineConst.StrataCtx)，#8663 的 WSL OOM 就发生在 256K。确认能稳定跑起来之后再往上抬。"
-    }
-
-    # 拦截 llama.cpp 习惯用法与"接受但什么都不做"的空操作
-    foreach ($x in @($ExtraArgs)) {
-        $t = $x.Trim()
-        if (-not $t) { continue }
-        $head = ($t -split '\s+')[0]
-        if ($script:StrataNotLlamaCpp -contains $head) {
-            Die "$head 在 Strata 里不存在（Strata 不是 llama.cpp）。用 --expert-frac / --vram-budget / --layer-split / --gpu-roles 表达分层，注意力后端用 STRATA_ATTN_* env。"
-        }
-        if ($script:StrataNoOpFlags -contains $head) {
-            Die "$head 在 strata-q4-lite 上是被接受的空操作，别写进启动命令（写了只会让人以为它有效）。"
-        }
-        foreach ($b in $script:StrataNeverOn64Gb) {
-            if ($t -eq $b) { Die "64GB 统一内存上禁止 '$b'（DGX Spark 实测锁 RAM 的大 PLE 表造成 ~9x decode 倒退）。" }
-        }
-        if ($t -notmatch '^[A-Za-z0-9._=/\-]+$') {
-            Die "额外参数 '$t' 含不安全字符，无法安全地交给 sh 执行。"
-        }
-    }
-
-    # --data-dir 必须纯 ASCII（#8132：PLE DirectFile 打不开非 ASCII 路径，error 3 / exit 1）
-    if ($DataDir) {
-        if (-not (Test-QwsAsciiPath -Path $DataDir)) {
-            Die "--data-dir 必须纯 ASCII（当前 '$DataDir'）。Niko1221/Strata#8132 (open)：PLE DirectFile 打不开含非 ASCII 字符的路径，报 error 3、引擎 exit 1。中文用户名会直接踩中 —— 显式指一个纯 ASCII 目录，例如 /strata-data 或 /home/strata/data。"
-        }
-    }
-
-    $a = New-Object System.Collections.Generic.List[string]
-    $a.Add('strata'); $a.Add('launch')
-    $a.Add('--family'); $a.Add($script:EngineConst.StrataFamily)   # qwen4-35b-a3b（FAMILY 常量逐字）
-    $a.Add('--model'); $a.Add($Model)
-    $a.Add('--ple'); $a.Add('q4')                                   # 64GB 钉死 q4
-    $a.Add('--context'); $a.Add($Ctx)
-    $a.Add('--kv'); $a.Add($Kv)
-    $a.Add('--parallel'); $a.Add('1')      # 单并发：#8220 说 launcher 会静默丢掉 --parallel，下面另用 --set 兜
-    $a.Add('--vision'); $a.Add('off')
-    $a.Add('--mtp'); $a.Add('on')
-    $a.Add('--drafting'); $a.Add('mtp')    # DFlash2 在 Spark 上比 MTP 慢（37 vs 45 tok/s，别的机器/别的模型 ⇒ UNVERIFIED）
-    $a.Add('--tune'); $a.Add('quick')
-    $a.Add('--yes')                        # 注意：--yes 永不停运行中的模型（exit 7）
-    $a.Add('--no-tui')
-    $a.Add('--port'); $a.Add([string]$Port)
-    if ($DataDir) { $a.Add('--data-dir'); $a.Add($DataDir) }
-    # 这些 --set 的键名全部 UNVERIFIED（含 prefill / vram-reserve-mib / resident-budget-gib），
-    # 必须用 --plan --output json 核对是否真到了引擎；#8220 已证明 launcher 会静默丢 flag。
-    $a.Add('--set'); $a.Add('prefill=4096')          # Control 固定 4096；--prefill 8192 会改变长 prompt 的答案
-    $a.Add('--set'); $a.Add('vram-reserve-mib=512')
-    $a.Add('--set'); $a.Add('resident-budget-gib=24') # 文档逐字："This is what runs Unsloth's UD-Q4_K_XL on a 64 GB PC."
-    # 避开刚过 32768 的 prefill：#5678 sm_121 统一内存在 33,372/33,379 token 卡住
-    foreach ($x in @($ExtraArgs)) {
-        $t = $x.Trim()
-        if ($t) { $a.Add($t) }
-    }
-    $warns.Add("这是**保守起步档**：$Model / ctx=$Ctx / kv=$Kv / --ple q4。#8663 表明 WSL 下直接上 UD-Q8_K_XL @256K 会 prefill OOM（进了 Shared GPU memory），且 WSL2 的 nvidia-smi 在 Spark 上把空闲显存报虚高 ⇒ 别拿它的 memory.free 做判断。跑稳了再逐档往上试。")
-    $warns.Add('所有 --set 键名与这整套预置都是**推导值 ⇒ UNVERIFIED**（不是官方发布配置）。跑之前先 ' +
-               'strata launch ... --plan --output json 核对参数真到了引擎（#8220 已证明 launcher 会静默丢掉 --parallel 和 --vram-reserve-mib）。')
-    $warns.Add('就绪只能看 /health 的 "loaded": true（或 strata runtime verify / strata serve --ready-file）；' +
-               'strata launch 可以只把模型下载完就 exit 0，退出码不是就绪判据。')
-    $warns.Add("$($script:EngineConst.StrataPort) 是 Strata 的默认端点，**不是** llama-server 的 9931；两者不要混。")
-
-    $cmd = ($a.ToArray() -join ' ')
-    return [pscustomobject]@{
-        Distro    = $d
-        Args      = $a.ToArray()
-        CommandLine = $cmd
-        PlanCommand = "$cmd --plan --output json"
-        Env       = $script:StrataRunConfigEnv
-        UserArgs  = @('ple-io=direct', 'mtp-q4=all', 'mtp-hnorm=stream', 'spec=4')
-        HealthUrl = $script:EngineConst.StrataHealthUrl
-        Warnings  = $warns.ToArray()
-    }
-}
-
-function Test-QwsStrataHealth {
-    <#
-    .SYNOPSIS
-        权威就绪判据：事实文件里那一行 curl | grep '"loaded": true'，在 WSL 里跑。
-    .DESCRIPTION
-        /health 免 key（localhost 任意 key 都行）。绝不能用 strata launch 的退出码。
-    #>
-    [CmdletBinding()]
-    [OutputType([bool])]
-    param(
-        [Parameter(Mandatory)][string]$Distro,
-        [string]$Url = $script:EngineConst.StrataHealthUrl,
-        [int]$ProbeSeconds = $script:EngineConst.HealthProbeSec
-    )
-    $r = Invoke-QwsWsl -Distro $Distro -Command ("curl -s -m {0} {1}" -f $ProbeSeconds, $Url)
-    if ($r.Out -match '"loaded"\s*:\s*true') { return $true }
-    return $false
-}
-
 function Test-QwsStrataHealthWindows {
     <#
     .SYNOPSIS
-        辅助判据：从 Windows 侧访问 WSL2 里那个 127.0.0.1:8080。
+        就绪探针：访问原生 Windows 上 Strata 的 127.0.0.1:8080/health，只有 "loaded": true 才算就绪。
     .DESCRIPTION
-        WSL2 的 localhost 转发在 NAT 模式下通常可用但不是保证（镜像网络/策略会影响），
-        所以这只作为第二路探针；**权威**判据是 Test-QwsStrataHealth。
+        这是 Strata 路线**唯一**的就绪判据（strata launch 的退出码永不作数 —— 它可以在只把模型
+        下完的情况下 exit 0）。探针本身要短超时、失败当假处理：模型没加载时 /health 也可能连不上。
     #>
     [CmdletBinding()]
     [OutputType([bool])]
@@ -695,109 +659,46 @@ function Test-QwsStrataHealthWindows {
     return $false
 }
 
-function Wait-QwsStrataReady {
-    <#
-    .SYNOPSIS
-        轮询到 /health 出现 "loaded": true 为止；超时返回 $false（不抛异常，让调用方决定怎么报）。
-    #>
-    [CmdletBinding()]
-    [OutputType([bool])]
-    param(
-        [Parameter(Mandatory)][string]$Distro,
-        [string]$Url = $script:EngineConst.StrataHealthUrl,
-        [int]$TimeoutSec = $script:EngineConst.ReadyTimeoutSec,
-        [int]$IntervalSec = 5
-    )
-    $deadline = (Get-Date).AddSeconds($TimeoutSec)
-    while ((Get-Date) -lt $deadline) {
-        if (Test-QwsStrataHealth -Distro $Distro -Url $Url) { return $true }
-        if (Test-QwsStrataHealthWindows -Url $Url) { return $true }
-        Start-Sleep -Seconds $IntervalSec
-    }
-    return $false
-}
-
-function Start-QwsStrataWsl {
-    <#
-    .SYNOPSIS
-        在 WSL 里把 Strata 起起来，并**只按 /health 的 "loaded": true** 判就绪。
-    .DESCRIPTION
-        这里刻意不看 strata launch 的退出码：它可以只把模型下载完就 exit 0。
-        后台形态首选是文档里的 `strata runtime start --profile NAME`（关终端不死），但它要先存 preset；
-        Strata **没有** `strata service install`、也没有开机自启注册 ⇒ 要自启只能自己上
-        Task Scheduler / systemd。这里先用 nohup 起，够安装期用。
-    #>
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory)][string]$Distro,
-        [string]$Model = $script:EngineConst.StrataModel,
-        [string]$Ctx = [string]$script:EngineConst.StrataCtx,
-        [string]$Kv = $script:EngineConst.StrataKv,
-        [string]$DataDir = '',
-        [int]$Port = $script:EngineConst.StrataPort,
-        [switch]$DryRun
-    )
-    $pre = Test-QwsWslStrataPrereq -Distro $Distro
-    foreach ($r in @($pre.Reasons)) { Die "WSL2 前置检查未通过：$r" }
-    $strata = Get-QwsStrata -Distro $Distro -Quiet
-    if (-not $strata) { Die "$Distro 里没有 strata。先 Install-QwsStrataWsl -Distro $Distro。" }
-
-    $plan = Get-QwsStrataLaunchPlan -Distro $Distro -Model $Model -Ctx $Ctx -Kv $Kv -Port $Port -DataDir $DataDir
-    foreach ($w in @($plan.Warnings)) { Warn $w }
-    Write-Host "  WSL 命令：$($plan.CommandLine)" -ForegroundColor DarkGray
-    Write-Host "  run-config env：$($plan.Env -join ' ')" -ForegroundColor DarkGray
-    Write-Host "  run-config user_args：$($plan.UserArgs -join ' ')" -ForegroundColor DarkGray
-    if ($DryRun) {
-        Write-Host "[DRY] 跳过实际启动（就绪判据：$($plan.HealthUrl) 里的 `"loaded`": true）" -ForegroundColor DarkGray
-        return @{ Url = ($plan.HealthUrl -replace '/health$', ''); Ready = $false }
-    }
-
-    # 先看 --plan 怎么说（UNVERIFIED 的 --set 键名只能这样验）。plan 失败不阻断，只 Warn。
-    $pl = Invoke-QwsWsl -Distro $Distro -Command $plan.PlanCommand
-    if ($pl.ExitCode -ne 0) {
-        Warn "strata launch --plan --output json 返回 $($pl.ExitCode)，无法核对参数是否真到了引擎（$($pl.Err.Trim())）。请手工跑一次那条命令再上线：$($plan.PlanCommand)"
-    } else {
-        Ok "--plan 已生成。请人工核对 expert/ple/kv/prefill 是否落到了 strata-q4-lite（键名 UNVERIFIED）。"
-    }
-
-    $log = '$HOME/.qws-strata-serve.log'
-    $sh = "nohup $($plan.CommandLine) > $log 2>&1 < /dev/null &"
-    Run "在 $Distro 里后台启动 strata launch" {
-        Invoke-QwsWsl -Distro $Distro -Command $sh | Out-Null
-    }
-    Log "等待 $($plan.HealthUrl) 出现 loaded=true（最长 $($script:EngineConst.ReadyTimeoutSec)s；首次要下模型+读几十 GB）……"
-    if (-not (Wait-QwsStrataReady -Distro $Distro -Url $plan.HealthUrl)) {
-        $t = Invoke-QwsWsl -Distro $Distro -Command "tail -40 $log"
-        Die "$($script:EngineConst.ReadyTimeoutSec)s 内 /health 没出现 loaded=true。WSL 侧日志尾部：`n$($t.Out)`n$($t.Err)`n（记住：launch 的退出码不算就绪判据；也可试 strata runtime verify --profile NAME --load --wait 300 --output json）"
-    }
-    $url = "http://127.0.0.1:$Port"
-    Ok "Strata 就绪：$url/v1（OpenAI 兼容；/v1/messages 是 Anthropic 兼容，客户端要指向**根**路径）"
-    return @{ Url = $url; Ready = $true; LogFile = $log; Distro = $Distro }
-}
-
 function Install-QwsEngine {
     <#
     .SYNOPSIS
         安装底座引擎并把实际用到的引擎名写进 profile.json。
     .DESCRIPTION
-        默认（也是唯一 NVIDIA 一手验证过的）路径：原生 Windows 的 llama.cpp CUDA-Arm64 构建。
-        Strata 是**opt-in** 的 WSL2 路线，必须显式 -Strata；它会先做真实 WSL 体检，
-        缺什么就报中文错并给出补法，**绝不静默回退到 llama.cpp**（静默回退会让用户以为自己在跑 Strata）。
+        两条路径（-Engine 选，默认 strata）：
+          strata  原生 Windows x64（**默认**）。官方一等平台 windows-x86_64；本机是 ARM64，
+                  经 Prism x64 模拟安装运行，用户已实机验证可部署 Qwen4。见文件头一手引用。
+          llama   原生 Windows 的 llama.cpp CUDA-Arm64（**备胎**）：这台机器上唯一 NVIDIA 一手
+                  验证过的路径（pin b11901 / 最低 b11370 / min_vidmem_gb=34）。Strata 出问题就退它。
+        两条路径互斥、**绝不静默互相回退** —— 静默回退会让用户以为自己在跑 Strata。
+        WSL2 路线已整体删除：签名 feed 里没有任何 aarch64 引擎，装上 Terminal 也跑不了模型。
+        -Strata / -PreferLlamaCpp 是旧写法的兼容别名（等价 -Engine strata / llama）。
     #>
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][string]$InstallRoot,
+        [ValidateSet('auto', 'strata', 'llama')]
+        [string]$Engine = 'auto',
         [switch]$PreferLlamaCpp,
         [switch]$Strata,
-        [string]$WslDistro = '',
+        [string]$CliOverride = '',
+        [switch]$SilentInstaller,
+        [switch]$PrefetchEngine,
         [string]$StrataModel = $script:EngineConst.StrataModel,
         [string]$StrataCtx = [string]$script:EngineConst.StrataCtx,
         [string]$StrataKv = $script:EngineConst.StrataKv,
-        [string]$StrataDataDir = '',
         [switch]$DryRun
     )
     if ($Strata -and $PreferLlamaCpp) {
-        Die '-Strata 与 -PreferLlamaCpp 互斥：要么走 WSL2 的 Strata 路线，要么走原生 llama.cpp，自己挑一个。'
+        Die '-Strata 与 -PreferLlamaCpp 互斥：要么走 Strata，要么走原生 llama.cpp，自己挑一个。'
+    }
+    # -Engine 显式给了就以它为准；只给旧别名时按别名解析；都没给 = strata（默认底座）。
+    $kind = $Engine
+    if ($PSBoundParameters.ContainsKey('Engine') -and $Engine -ne 'auto') {
+        if ($Strata -and $Engine -ne 'strata') { Die "-Strata 与 -Engine $Engine 冲突。" }
+        if ($PreferLlamaCpp -and $Engine -ne 'llama') { Die "-PreferLlamaCpp 与 -Engine $Engine 冲突。" }
+    } else {
+        $kind = 'strata'
+        if ($PreferLlamaCpp) { $kind = 'llama' }
     }
     $stateFile = Join-Path $InstallRoot 'profile.json'
     function SaveEng([hashtable]$kv) {
@@ -808,83 +709,59 @@ function Install-QwsEngine {
         $cur | ConvertTo-Json -Depth 8 | Set-Content -Path $stateFile -Encoding utf8
     }
 
-    if (-not $Strata) {
-        # 默认底座。不做任何 Windows 侧 Strata 探测 —— 那条路径在这台机器上不可能存在。
-        Warn '默认底座：原生 Windows 的 llama.cpp CUDA-Arm64（NVIDIA 一手验证路径，pin b11901 / 最低 b11370）。'
-        Warn 'Strata 在 RTX Spark 上**没有**原生 Windows 版：它的 install.ps1 硬性拒绝 Windows on ARM，v0.2.29 也没有任何 windows-arm64 资产（#4579/#7395）。想要 Strata 只能走 WSL2 linux-aarch64：install.ps1 -Stage engine -Strata。'
+    if ($kind -eq 'llama') {
+        # 备胎底座。不藏进默认路径，也不在 Strata 失败时自动启用 —— 必须用户点名。
+        Warn '底座：原生 Windows 的 llama.cpp CUDA-Arm64（NVIDIA 一手验证路径，pin b11901 / 最低 b11370）。'
+        Warn '这是备胎。默认底座是 Strata 原生 Windows x64（install.ps1 -Engine strata）；两条路互斥，本套件不做静默回退。'
         $bin = Install-QwsLlamaCpp -InstallRoot $InstallRoot -DryRun:$DryRun
         SaveEng @{ engine = 'llamacpp'; enginePath = $bin; engineKind = 'windows-native' }
         Ok "底座引擎就绪：llama.cpp @ $bin"
         return
     }
 
-    # ---------- Strata：只可能是 WSL2 linux-aarch64 ----------
-    $distroName = $WslDistro
-    if (-not $distroName) { $distroName = $script:EngineConst.WslDistroDefault }
-    Log "Strata 路线：WSL2 $distroName（RTX Spark 上 Strata 的唯一真实路径；#7395：Via WSL2, Strata already runs ARM-native on this machine）"
-    $pre = Test-QwsWslStrataPrereq -Distro $distroName
-    if (-not $pre.Ok) {
-        foreach ($r in @($pre.Reasons)) { Write-Host "  x $r" -ForegroundColor Red }
-        Die "WSL2 前置检查未通过（$(@($pre.Reasons).Count) 项），Strata 路线停止。修好后重跑 install.ps1 -Stage engine -Strata；要退回默认底座就去掉 -Strata —— 本套件不做静默回退。"
-    }
-    Ok "WSL2 体检通过：$($pre.Distro) / $($pre.Arch) / glibc $($pre.Glibc) / 驱动 $($pre.Driver) / GPU '$($pre.GpuName)'"
-    Warn 'WSL2 的 nvidia-smi 在 Spark 上把空闲显存报得虚高，档位决策不参考它（#8663 / #4579）。'
+    if ($kind -eq 'strata') {
+        # 默认底座：Strata 原生 Windows x64。用户实机验证过的路线 = 官方 setup.exe（GUI，无需管理员）。
+        Log '底座：Strata 原生 Windows x64（官方一等平台 windows-x86_64；ARM64 上走 x64 模拟，已实机验证可部署模型）。'
+        Warn '不去跑社区 install.ps1：它的架构门禁 $arch -ne ''AMD64'' 会误拒这台机器（文件头有原文与原因分析）。'
+        $r = Install-QwsStrataWindows -InstallRoot $InstallRoot -CliOverride $CliOverride -Silent:$SilentInstaller `
+                                      -PrefetchEngine:$PrefetchEngine -DryRun:$DryRun
+        SaveEng @{
+            engine          = 'strata-windows'
+            engineKind      = 'windows-x86_64-on-arm64'
+            enginePath      = $r.Cli
+            strataCli       = $r.Cli
+            strataEngineCache = $r.EngineCache
+            strataSetupAsset = $script:EngineConst.StrataSetupAsset
+            strataSetupSha  = $script:EngineConst.StrataSetupSha256
+            strataEngineAsset = $script:EngineConst.StrataEngineAsset
+            strataEngineSha   = $script:EngineConst.StrataEngineSha256
+            strataMinDriver   = $script:EngineConst.StrataEngineDriver
+            strataEngineBin   = $script:EngineConst.StrataEngineName
+            strataEndpoint    = ("http://127.0.0.1:{0}" -f $script:EngineConst.StrataPort)
+            strataHealthUrl   = $script:EngineConst.StrataHealthUrl
+            strataModel       = $StrataModel
+            strataCtx         = $StrataCtx
+            strataKv          = $StrataKv
+            strataPle         = 'q4'
+            strataVerified    = $false   # 推荐档是推导值 ⇒ 上线前用 --plan --output json 核对
+        }
+        if ($DryRun) {
+            $p = Get-QwsStrataWindowsLaunchPlan -Cli '<strata>' -Model $StrataModel
+            Write-Host "[DRY] 后续启动命令：$($p.CommandLine)" -ForegroundColor DarkGray
+            Write-Host "[DRY] 就绪判据：$($p.HealthUrl) 里的 loaded=true（不是 launch 的退出码）" -ForegroundColor DarkGray
+            return
+        }
+        Ok "底座引擎就绪：Strata（原生 Windows x64）@ $($r.Cli)"
+        Write-Host @"
 
-    # 注意：局部变量不能叫 $strata —— PowerShell 变量名大小写不敏感，它会撞上 param 里的
-    # [switch]$Strata（强类型 SwitchParameter），赋值时直接抛 ConvertToFinalInvalidCastException。
-    $strataBin = Install-QwsStrataWsl -Distro $pre.Distro -DryRun:$DryRun
-    if ($DryRun) {
-        $plan = Get-QwsStrataLaunchPlan -Distro $pre.Distro -Model $StrataModel -Ctx $StrataCtx -Kv $StrataKv -DataDir $StrataDataDir
-        foreach ($w in @($plan.Warnings)) { Warn $w }
-        Write-Host "[DRY] 后续启动命令：wsl -d $($pre.Distro) -- sh -lc `"$($plan.CommandLine)`"" -ForegroundColor DarkGray
-        Write-Host "[DRY] 就绪判据：$($plan.HealthUrl) 里的 loaded=true（不是 launch 的退出码）" -ForegroundColor DarkGray
+  下一步：
+    计划  & "$($r.Cli)" launch --family $($script:EngineConst.StrataFamily) --model $StrataModel --plan --output json
+    启动  pwsh -File install.ps1 -Stage serve          （或直接 Start-QwsStrataWindows -Cli "$($r.Cli)")
+    就绪  curl.exe -s -m 5 $($script:EngineConst.StrataHealthUrl) | findstr /c:""loaded"": true
+    端点  http://127.0.0.1:$($script:EngineConst.StrataPort)/v1（不是 9931，9931 是备胎 llama-server）
+  提醒：首次启动要在 Strata 窗口里点引擎的 Download（或用 -PrefetchEngine 预下后 I already have the file）。
+"@ -ForegroundColor Gray
         return
     }
-    if (-not $strataBin) { Die 'Strata 安装后仍找不到可执行文件，见上一条错误。' }
 
-    $dataDir = $StrataDataDir
-    if (-not $dataDir) {
-        $h = Get-QwsStrataHome -Distro $pre.Distro
-        $cand = "$h/.strata"
-        if (-not (Test-QwsAsciiPath -Path $cand)) {
-            # 中文用户名会在这里炸：#8132 PLE DirectFile 打不开非 ASCII 路径（error 3 / exit 1）
-            Die "$cand 不是纯 ASCII 路径。--data-dir 必须纯 ASCII（Niko1221/Strata#8132：PLE DirectFile 打不开含非 ASCII 字符的路径，error 3、引擎 exit 1）。加 -StrataDataDir /strata-data 这类纯 ASCII 目录重跑。"
-        }
-        $dataDir = $cand
-    }
-    if (-not (Test-QwsAsciiPath -Path $dataDir)) {
-        Die "--data-dir 必须纯 ASCII（当前 '$dataDir'）。见 Niko1221/Strata#8132。"
-    }
-
-    $plan = Get-QwsStrataLaunchPlan -Distro $pre.Distro -Model $StrataModel -Ctx $StrataCtx -Kv $StrataKv -DataDir $dataDir
-    foreach ($w in @($plan.Warnings)) { Warn $w }
-
-    SaveEng @{
-        engine          = 'strata-wsl'
-        enginePath      = $strataBin
-        engineKind      = 'wsl2-linux-aarch64'
-        strataDistro    = $pre.Distro
-        strataArch      = $pre.Arch
-        strataGlibc     = $pre.Glibc
-        strataDriver    = $pre.Driver
-        strataEndpoint  = "http://127.0.0.1:$($script:EngineConst.StrataPort)"
-        strataHealthUrl = $script:EngineConst.StrataHealthUrl
-        strataModel     = $StrataModel
-        strataCtx       = $StrataCtx
-        strataKv        = $StrataKv
-        strataPle       = 'q4'
-        strataDataDir   = $dataDir
-        strataEngineBin = $script:EngineConst.StrataEngineName
-        strataVerified  = $false   # 推荐档是推导值 ⇒ 跑之前用 --plan --output json 核对
-    }
-    Ok "底座引擎就绪：Strata（WSL2 $($pre.Distro)）@ $strataBin"
-    Write-Host @"
-
-  下一步（安装期只装了 Terminal/Control；strata-q4-lite 引擎与模型由 strata launch 现下）：
-    计划  wsl -d $($pre.Distro) -- sh -lc '$($plan.PlanCommand)'
-    启动  powershell -File install.ps1 -Stage serve -Strata     或直接 Start-QwsStrataWsl -Distro $($pre.Distro)
-    就绪  curl -s -m 5 $($script:EngineConst.StrataHealthUrl) | grep -q '"loaded": true'
-    端点  http://127.0.0.1:$($script:EngineConst.StrataPort)/v1（不是 9931，9931 是 llama-server）
-  提醒：Strata 没有 strata service install，不能开机自启；要自启只能自己上 Task Scheduler/systemd。
-"@ -ForegroundColor Gray
 }

@@ -15,8 +15,10 @@
       python/sdk-runtime/platforms.json 只有 linux-x64/arm64、macos arm64/x64、win-x64；
       Desktop 的 README 承认 Windows 在 arm64 主机上仍固定用 x64，
       load_workspace_dependencies 可能拒绝该负载。
-      ⇒ RTX Spark 上 dsh 的正路是 **WSL2 Linux arm64**，不是原生 Windows。
-      所以本文件的 Windows 侧只做"能做的部分"（写配置 + 探测），主体安装在 scripts/04-install-dsh.sh。
+      ⇒ RTX Spark 上 dsh 只能走**原生 Windows 的 win-x64 产物（在 ARM64 上经 x64 模拟）**，
+        这是**实验性、未实机验证**的路径（本机也没有 node，无法在这里代跑验证）。
+        原 WSL2 linux-arm64 路线随 WSL2 一起剔除（Strata 本来就在原生 Windows 上）。
+        所以本文件做两件事：写全套 DSH_HOME 配置（已验证的格式）+ 探测 node/pnpm 并给出安装命令。
     * 配置形态：$DSH_HOME/profiles/<profile>/cordis.patch.yml；
       $DSH_HOME/cordis.patch.yml（home 层）**优先级高于** profile 层。
     * 两个最容易踩的语义：
@@ -114,9 +116,11 @@ function New-QwsDshPatchYaml {
 function Install-QwsDsh {
     <#
     .SYNOPSIS
-        Windows 侧：写好 DSH_HOME 配置 + 探测 Node/pnpm，真正的 dsh 安装交给 WSL2 侧脚本。
+        在 Windows 侧写好 DSH_HOME 配置（cordis.patch.yml / .env / profile 清单）并探测 node+pnpm。
     .DESCRIPTION
-        不在 Windows 原生装 dsh 的原因见文件头：仓库里没有任何 win-arm64 目标。
+        dsh 本体要靠 npm 全局安装（本函数只打印命令，不代装）。这台 ARM64 机器上只能用
+        win-x64 产物经 x64 模拟运行 —— **实验性、未实机验证**，原因见文件头（上游无 win-arm64 目标）。
+        配置格式本身是按上游一手核查写的，与 dsh 是否跑起来无关，所以先写好不会有副作用。
     #>
     [CmdletBinding()]
     param(
@@ -182,17 +186,24 @@ DSH_TELEMETRY_MODE=DISABLED
         [System.IO.File]::WriteAllText($pkgHFile, ($pkgH + "`n"), (New-Object System.Text.UTF8Encoding($false)))
     }
 
-    # 探测 Node / pnpm（Windows 侧只报告，不代装 —— 主体在 WSL2）
+    # 探测 Node / pnpm（只报告，不代装；Windows 上没有 node 时 dsh 起不来）
     $node = Get-Command node -ErrorAction SilentlyContinue
     if ($node) {
         $v = (& $node.Source --version)
-        Log "检测到 Windows 侧 node $v（仅作提示；dsh 实际跑在 WSL2）"
+        Log "检测到 Windows 侧 node $v（要求 $($script:DshConst.NodeRange)）"
     } else {
-        Warn 'Windows 侧没有 node（正常，dsh 跑在 WSL2 里）。'
+        Warn ("Windows 侧没有 node。dsh 需要 node {0}；建议 winget install OpenJS.NodeJS.LTS 后重开终端。" -f $script:DshConst.NodeRange)
+    }
+    $pnpm = Get-Command pnpm -ErrorAction SilentlyContinue
+    if (-not $pnpm) {
+        Warn ("没有 pnpm。dsh 的 packageManager 钉死 pnpm {0}：corepack enable 然后 corepack prepare pnpm@{0} --activate" -f $script:DshConst.PnpmVer)
     }
 
-    Ok 'DSH 配置已写入。真正的 dsh 安装在 WSL2 侧：'
-    Write-Host "      wsl -d Ubuntu-24.04 -- bash scripts/04-install-dsh.sh" -ForegroundColor Gray
-    Write-Host "      DSH_HOME=<WSL 路径>，配置内容与上面写入的一致。" -ForegroundColor Gray
+    Ok 'DSH 配置已写入。dsh 本体在原生 Windows 上装（win-x64 产物，ARM64 上走 x64 模拟）：'
+    Write-Host "      npm i -g $($script:DshConst.PkgName)@$($script:DshConst.Version)" -ForegroundColor Gray
+    Write-Host "      `$env:DSH_HOME = '$DshHome'" -ForegroundColor Gray
+    Write-Host "      dsh --profile web --no-open --port $($script:DshConst.WebPort)" -ForegroundColor Gray
+    Write-Host '      ⚠ 实验性：上游没有 win-arm64 目标，win-x64 在 ARM64 上跑模拟，' -ForegroundColor DarkGray
+    Write-Host '        load_workspace_dependencies 可能直接拒绝该负载。真跑不起来就只用推理端点（dsh 不是必需）。' -ForegroundColor DarkGray
     return $DshHome
 }

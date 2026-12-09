@@ -2,10 +2,14 @@
 # =============================================================================
 # 10-finetune.sh —— Qwen4-35B-A3B 的 LoRA/QLoRA 微调（**实验性，64GB 上未验证**）
 #
-# 只在 Linux 上跑（裸机 Ubuntu 24.04 arm64 首选，WSL2 次之）。
-#   原生 Windows-on-Arm 的 PyTorch+CUDA 不可用：pytorch#190448（CMake 写死 lib/x64、
+# 只在 Linux 上跑（**任意一台** Linux 机器/容器，Ubuntu 24.04 arm64 最顺）。
+#   RTX Spark 本身是 Windows 11 on Arm，而原生 Windows-on-Arm 的 PyTorch+CUDA 不可用：
+#   pytorch#190448（CMake 写死 lib/x64、
 #   bin/x64、extras/CUPTI/lib/x64）、#208163/#206222（无 MSVC NEON ATen）、
 #   #206235（无 CPU 量化引擎）、#154260（PyPI 没有 win-arm64 包）。
+#   ⇒ 所以正确姿势是：在另一台 Linux 机器（或容器）上训练，产出的 GGUF 拷回本机，
+#     再用本套件的 Strata 路线部署。整套 WSL2 路线已剔除 —— 官方 Strata feed 里
+#     没有任何 aarch64 引擎，装得上 Terminal 也跑不了模型（用户实测"跑不通"）。
 #
 # 为什么走 Unsloth Studio CLI：它是唯一同时满足「支持 Qwen4 + 无头 + 可脚本化 +
 #   自动处理 engram 表」的路径。Axolotl 的 QLoRA 要约 90GiB，64GB 放不下；
@@ -144,10 +148,11 @@ if [[ "$PLAN_ONLY" == "1" ]]; then
   warn '--plan-only：跳过全部环境检查，只推导档位并打印 YAML。这份配置**没有**经过任何机器验证。'
 else
 [[ "$(uname -s)" == "Linux" ]] || die '只能在 Linux 里跑（原生 Windows-on-Arm 的 PyTorch+CUDA 不可用，pytorch#190448）。' \
-  '用 WSL2 Ubuntu 24.04 或裸机 Ubuntu 24.04 arm64。'
+  '在任意一台 Linux（Ubuntu 24.04 arm64 最顺）机器或容器里训练，产出的 GGUF 拷回 RTX Spark 用 Strata 部署。'
 # 注意别写成 `grep ... && warn ...`：/proc/version 不存在时整个 && 列表返回非 0，set -e 会当场退出。
 if grep -qiE 'microsoft|wsl' /proc/version 2>/dev/null; then
-  warn '当前在 WSL2 里：nvidia-smi 在 Spark 上会误报空闲显存（llama.cpp#31670），数字别当真。'
+  warn '当前在 WSL2 里：本套件已不支持 WSL2（跑不通），建议改用独立 Linux 机器/容器；'
+  warn '  另外 WSL2 的 nvidia-smi 在 Spark 上会误报空闲显存（llama.cpp#31670），数字别当真。'
 fi
 [[ "$(uname -m)" == "aarch64" ]] || warn "CPU 架构是 $(uname -m)，不是 aarch64；NVIDIA OOT 轮子只发了 aarch64。"
 
@@ -312,5 +317,5 @@ if [[ "$MAX_STEPS" == "1" ]]; then ok '你指定的就是 1 步冒烟，到此�
 log "第二步：正式训练 max_steps=$MAX_STEPS（这仍然只是冒烟规模，不是训完）"
 unsloth train --max-steps "$MAX_STEPS" "$CFG_FORM" 2>&1 | tee "$OUT_DIR/train.log"
 ok '训练结束。适配器目录：'"$OUT_DIR"
-log '下一步：scripts/11-export-gguf.sh 导出 GGUF，然后必须用 03-serve.sh + 06-bench.sh 实测才算数。'
+log '下一步：scripts/11-export-gguf.sh 导出 GGUF，然后把产物拷回 RTX Spark，用 install.ps1 -Stage serve（或 llama 备胎）真加载 + scripts/06-bench.ps1 实测才算数。'
 log '提醒：MTP 不可训练；导出后的 GGUF 没有"跑通即成功"这回事。'

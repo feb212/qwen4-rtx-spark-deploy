@@ -8,7 +8,11 @@
 
 | 来源 | 证明了什么 |
 |---|---|
-| NVIDIA RTX Spark / N1X 官方端口指南（porting guide） | N1X = Grace CPU + Blackwell iGPU；256-bit LPDDR5X-9400、标称 ~300 GB/s；"Windows 11 on Arm64 only / Linux workloads require WSL2"；TDP 45–80W 笔记本 / 140W 桌面；设备 ID 0x2E03/0x2E13/0x2E06 与 CUDA 核数；CDMM 默认开 |
+| NVIDIA RTX Spark / N1X 官方端口指南（porting guide） | N1X = Grace CPU + Blackwell iGPU；256-bit LPDDR5X-9400、标称 ~300 GB/s；"Windows 11 on Arm64 only / Linux workloads require WSL2"（只约束 Linux 程序，推理不需要 Linux）；TDP 45–80W 笔记本 / 140W 桌面；设备 ID 0x2E03/0x2E13/0x2E06 与 CUDA 核数；CDMM 默认开 |
+| 同上 *Managing Unified Memory Architecture*（`.../porting-guide/latest/uma/index.html`） | 三个逻辑区域：dedicated carve-out / shared system memory / CPU-only memory；*"The nominal shared system memory size is the post-carveout capacity minus 16 GB. That value is clamped to a minimum of 50% and a maximum of 80% of the post-carveout capacity."*；官方验证预设 **8/16/24/28/32/36/78/79 GB**（128GB 机默认 62.5，64GB 机最高 36）；"carve-out is not a configurable setting at runtime"，改它要重启进固件设置 |
+| 同上 *UMAs and CUDA Applications*（`.../uma/umacuda.html`） | x64 模拟只翻译 CPU 指令，**GPU 代码原生执行**；*"Allocation placement is non-configurable — the driver determines whether memory resides in the dedicated or shared segment"*；`cudaMemGetInfo` = dedicated+shared 之和的预算、`nvmlDeviceGetMemoryInfo_v2` = 只有 carve-out、DXGI `DedicatedVideoMemory`/`SharedSystemMemory` = 真实物理划分；建议避开 `cudaMallocManaged` |
+| 同上 *Power Management*（`.../porting-guide/latest/power/index.html`） | *"Performance Mode is recommended for achieving the highest AI inference throughput"*，Balanced 可接受，Quiet 留给功耗敏感场景；*"The P0 state is fully available only when the system is operating on AC power"*（靠电池 CPU/GPU 降频）；x86_64 on ARM64 有指令模拟开销 |
+| DGX Spark 用户指南 *UEFI Settings*（`docs.nvidia.com/dgx/dgx-spark-user-guide/uefi-settings.html`） | **DGX Spark** 唯一有文档的内存相关项是 *Display Reserved Memory*（Advanced → Advanced Menu，Auto/0.5/1/2/4GB，headless 建议 Auto=0.5GB）。⚠ **DGX Spark ≠ RTX Spark**，且这里**没有** 48GB 显存 carve-out 这一项 —— 该值属 OEM 固件能力（UNVERIFIED C14） |
 | CUDA GPUs（计算能力表） | sm_121 = 计算能力 12.1 |
 | CUDA Toolkit 13.4 Release Notes | **13.4 是首个 Windows-on-Arm 版本**（2026-09-09；当前 13.4.2/13.4.3 GA） |
 | NVIDIA 论坛帖 t/389832、t/386453 | 页面文件 Initial 98304 / Max 131072 MiB + 重启是社区验证解；"CUDA allocations consume system commit even with 96 GiB dedicated GPU memory" |
@@ -21,19 +25,26 @@
 |---|---|
 | NVIDIA/local-ai-inference-recipes（llama.cpp 35B-A3B 配方；仓库自带 "AI-assisted, verify yourself" 免责声明） | pin **b11901（min b11370）**；驱动 **620.91** 实测（时间线 616.00→617.42→620.91→621.14）；min_vidmem_gb=34；端口 9931；batch/ubatch 4096、ctx 262144、parallel 1、-ngl 999；`--spec-type draft-mtp` n=3（unsloth 侧推荐 2）；采样参数（thinking：temp 1.0/top_p 0.95/top_k 20/min_p 0；非 thinking：0.7/0.80/20/0/presence 1.5 + `--chat-template-kwargs '{"enable_thinking": false}'`；≤~3bit 加 min_p 0.01 + presence 1.5）；`--jinja` 必带；Qwen3.6-35B-A3B IQ4_XS MTP n=3 = **36.58 tok/s，128GB N1X**，峰值 78GB（2026-10-27） |
 | llama.cpp 发布页（b11901） | 双 zip `llama-b11901-bin-win-cuda-13.4-arm64.zip` + `cudart-llama-bin-win-cuda-13.4-arm64.zip`，CUDA DLL 必须与 exe 同目录（两 zip 解压进同一文件夹） |
-| ggml-org/llama.cpp #31670 | WSL2 `nvidia-smi` 在 Spark 上把可用显存报错偏高 |
+| ggml-org/llama.cpp #31670 | （WSL2 场景的历史问题）`nvidia-smi` 在 Spark 上把可用显存报错偏高 ⇒ 规划/验收一律不看 `nvidia-smi` |
 | ggml-org/llama.cpp #33626 | Qwen4（qwen4_moe）推理支持已进 llama.cpp |
 | llama.cpp 源码 `conversion/qwen.py` | 无 Qwen4 转换类 ⇒ **没有 GGUF-LoRA 合并导出路线** |
 | llama.cpp KV 类型枚举（源码/文档） | 合法名只有 f32/f16/bf16/f8_e4m3/q8_0/q4_0/q4_1/iq4_nl/q5_0/q5_1；"fp8" 非法；k8v4 = K q8_0 / V q4_0 |
 | `lib\Server.ps1` 注释（对官方行为的实录） | `dflash requires ctx_other to be set` 等红色文本是内存拟合探针，非故障；`--lazy-mode on` 必须配 `--load-mode mmap` |
 
-## C. Strata（WSL2 路线）
+## C. Strata（原生 Windows x64 路线）
 
 | 来源 | 证明了什么 |
 |---|---|
-| Niko1221/Strata **#4579**（open） | Windows-on-Arm RTX Spark 无原生引擎；install.ps1 拒装原话；"Windows reports about 64 GiB of system RAM while CUDA reports about 110 GiB of VRAM" |
-| Niko1221/Strata **#7395**（open） | 官方口径 *"Via WSL2, Strata already runs ARM-native on this machine"*；v0.2.29 无 windows-arm64 资产 |
-| Niko1221/Strata **#8663** | WSL 下 UD-Q8_K_XL@256K 加载进 *Shared* 内存、~96s prefill OOM（`strata serve: prefill: the token id buffer (out of memory)`）⇒ WSL 路线从 UD-Q4_K_XL / ctx 65536 起步 |
+| Strata 签名 feed `latest.json`（v0.2.29） | `platforms` 表只有三个键：**`windows-x86_64` / `linux-x86_64` / `darwin-aarch64`** ⇒ Windows x64 是**一等平台**，ARM64 机器靠 x64 模拟运行；`Strata-0.2.29-windows-x64-setup.exe` 104,398,241 B、sha256 `ee51b93d…c72d29`；`strata-control-0.1.78-windows-x86_64.zip` 63,667,055 B |
+| `strata-engine-0.1.73-windows-x86_64-cuda-cuda13.tar.gz` 的 manifest | 513,439,435 B、sha256 `565f9ef0…79b186`；`min_driver` nvidia **580.65**；`archs` = `sm_75 sm_86 sm_89 sm_120 compute_120` —— **没有 sm_121**，在 Spark 上靠 `compute_120` 的 PTX JIT |
+| 官方 `INSTALL.md` | 原话 *"Windows: run `Strata-0.2.29-windows-x64-setup.exe`. It installs for your user and needs no administrator rights."*（Tauri NSIS、`installMode: currentUser`；`/S` 静默安装**未验证**，见 UNVERIFIED A13） |
+| 官方文档 CLI 表 / `--help` | **没有 `--port` 旗标**（不凭空传，默认 8080）；文档化旗标只有 `--family/--model/--plan/--output json/--yes/--no-tui/--status/--stop`；就绪唯一判据 `/health` 的 `"loaded": true`（**不看退出码**） |
+| **同一份 feed 的 aarch64 缺席**（本次复核） | 全 feed 只有 `strata-control-0.1.77-linux-aarch64.tar.gz` 一个 aarch64 包，**没有任何 `strata-engine-*linux-aarch64`** ⇒ 经 WSL2 走 linux-aarch64 的路**没有引擎可用**：Terminal 装得上也起不了服务。这是 WSL2 路线被整体删除的直接依据（与用户"跑不通"的实测一致） |
+| 上游社区 `install.ps1`（同一发布页） | L103–106 的架构闸门直接拒绝非 AMD64（`$env:PROCESSOR_ARCHITECTURE -ne 'AMD64'`）⇒ 在 ARM64 机器上**不能**用官方安装脚本，只能直接跑 setup.exe（用户实机验证：双击安装即可） |
+| 用户实机验证（本仓库的决定性输入） | Strata 0.2.29 **x64 版**可安装在 RTX Spark 上，实测正常部署模型；Qwen4 跑在 `strata-engine-0.1.73-windows-x86_64-cuda-cuda13` 上 ⇒ 套件默认底座 = Strata 原生 Windows |
+| Niko1221/Strata **#4579**（open） | "Windows reports about 64 GiB of system RAM while CUDA reports about 110 GiB of VRAM"（内存口径打架的一手证据）。⚠ 该 issue 关于"无原生 arm64 引擎"的结论仍成立，但**"所以 Windows 上跑不了"不成立** —— x64 版可用 |
+| Niko1221/Strata **#7395**（open） | 官方口径 *"Via WSL2, Strata already runs ARM-native on this machine"*；v0.2.29 无 windows-arm64 资产。⚠ 这句"能跑"指的是 Terminal，与"引擎能起服务"是两件事（见上一行的 aarch64 缺席） |
+| Niko1221/Strata **#8663** | （WSL 场景的历史数据）UD-Q8_K_XL@256K 被加载进 *Shared* 内存、~96s prefill OOM（`strata serve: prefill: the token id buffer (out of memory)`）⇒ 印证"共享段"是真会掉进去的坑；本套件的默认档位（UD-Q4_K_XL / ctx 65536）由此而来 |
 | Niko1221/Strata **#8132** | 非 ASCII `--data-dir` 触发 PLE DirectFile error 3 / exit 1（中文用户名中招） |
 | Niko1221/Strata **#8748** | `--model-path` 拒收 pin 死的 UD-Q4_K_XL，要改用 `strata downloads add` |
 | Niko1221/Strata **#8220** | 启动器静默丢弃 `--parallel` / `--vram-reserve-mib`；不给 `--spec` 时 MTP 空转 |
@@ -44,7 +55,7 @@
 | Niko1221/Strata **#7714** | Windows 侧固定 29GiB pin 上限 |
 | Niko1221/Strata **#8589** | Desktop Direct Chat 硬编码采样 0.6/0.95/40/1.05 ⇒ 客户端必须走 OpenAI 端点 |
 | Niko1221/Strata **#3354**（PolyStrata） | MTP 开 + 不显式传采样参数 ⇒ 服务端 greedy、草稿白发射 ⇒ 永远显式传采样 |
-| Strata 官方文档 / CLI `--help`（调研存档） | 引擎名 strata-q4-lite；默认端口 8080（OpenAI /v1、Anthropic /v1/messages 在根）；安装只需 curl/wget+tar+sha256sum、不写 $HOME 之外；就绪唯一判据 `/health` `"loaded": true`；`--yes` 不停运行中模型→exit 7、`--start-again` 失败→exit 8；`STRATA_SERVE_FLAGS` 白名单外→exit 2；no-op 旗标清单（--threads/--no-mmap/--ple-ram/--kv-init/…）；64GB 禁用 `--ple-io ram`/`--ple q8`/`--kv fp16`；QLoRA 侧 `--prefill 0 --kv int8 --mtp off`；无 `strata uninstall`、无 autostart；驱动 ≥580.65、glibc ≥2.39；launch plan（UD-Q4_K_XL/q4/65536/k8v4，即 *"This is what runs Unsloth's UD-Q4_K_XL on a 64 GB PC"* 那段） |
+| Strata 官方文档 / CLI `--help`（调研存档） | 引擎名 strata-q4-lite；默认端口 8080（OpenAI /v1、Anthropic /v1/messages 在根）；安装只需 curl/wget+tar+sha256sum、不写 $HOME 之外；就绪唯一判据 `/health` `"loaded": true`；`--yes` 不停运行中模型→exit 7、`--start-again` 失败→exit 8；`STRATA_SERVE_FLAGS` 白名单外→exit 2；no-op 旗标清单（--threads/--no-mmap/--ple-ram/--kv-init/…）；64GB 禁用 `--ple-io ram`/`--ple q8`/`--kv fp16`；QLoRA 侧 `--prefill 0 --kv int8 --mtp off`；无 `strata uninstall`、无 autostart；（Linux 侧另有 glibc ≥2.39 的门槛；Windows 侧的驱动门槛取 windows-x86_64 引擎 manifest 的 `min_driver` nvidia **580.65**）；launch plan（UD-Q4_K_XL/q4/65536/k8v4，即 *"This is what runs Unsloth's UD-Q4_K_XL on a 64 GB PC"* 那段） |
 | zackyangzeqi-spec/strata-n1x-Zackyzq | 社区 N1X 移植 v0.2.8-n1x.1；作者自述 "clean-machine installation remain unverified"、未签名 |
 | jethac/vllm-nvfp4-kv-consumer-blackwell-repro | sm_120/121 NVFP4 KV 静默损坏的无模型复现；修复未合并 |
 | Monash-Neurology-AI-inference-lab/rtx-spark-fp8-kernel | sm_121 FP8 CUTLASS 空窗的社区 Triton 修复（Apache-2.0，`--undo` 回滚）；佐证 vLLM 回退 ChannelWiseTorchFP8ScaledMMLinearKernel 的代价 |
@@ -54,7 +65,7 @@
 
 | 来源 | 证明了什么 |
 |---|---|
-| deepseek-ai/deepseek-harness | Node CLI `@deepseek-ai/dsh` 0.2.3-alpha.4；engines `^24.22.3 \|\| >=26.13.1`、pnpm 11.28.5 pin；六 profile（web/headless/acp/sdk/sdk-minimal/base）；无 `dsh tui`/doctor/models/ask/config 子命令（`--dump-config` 最接近）；`platforms.json` 无 win-arm64 ⇒ WSL2；配置 `$DSH_HOME/cordis.patch.yml` home 层 > profile 层、**整份替换非深合并**；非内置 provider 必须带 api/baseURL/models；apiKeyEnv 存的是变量名；compat.maxTokensField 必须 `max_tokens`；api 用 openai-completions；OTel 上报 https://dsh-otel-collector.deepseeksvc.com/v1/logs；plugin session-log-deepseek 默认开、上传日志到 deepseek.com ⇒ 必须显式关（套件同时关 plugin-package-inventory-deepseek、remote-config）；NO_PROXY 要含 127.0.0.1,localhost,::1（不支持 CIDR/SOCKS，代理密码会泄给子命令） |
+| deepseek-ai/deepseek-harness | Node CLI `@deepseek-ai/dsh` 0.2.3-alpha.4；engines `^24.22.3 \|\| >=26.13.1`、pnpm 11.28.5 pin；六 profile（web/headless/acp/sdk/sdk-minimal/base）；无 `dsh tui`/doctor/models/ask/config 子命令（`--dump-config` 最接近）；`platforms.json` 无 win-arm64（⇒ 在 Spark 上只能走 x64 模拟版，**实验性/未实机验证**）；配置 `$DSH_HOME/cordis.patch.yml` home 层 > profile 层、**整份替换非深合并**；非内置 provider 必须带 api/baseURL/models；apiKeyEnv 存的是变量名；compat.maxTokensField 必须 `max_tokens`；api 用 openai-completions；OTel 上报 https://dsh-otel-collector.deepseeksvc.com/v1/logs；plugin session-log-deepseek 默认开、上传日志到 deepseek.com ⇒ 必须显式关（套件同时关 plugin-package-inventory-deepseek、remote-config）；NO_PROXY 要含 127.0.0.1,localhost,::1（不支持 CIDR/SOCKS，代理密码会泄给子命令） |
 
 ## E. 模型权重与微调（Unsloth / Axolotl / TRL / PyTorch）
 
@@ -68,7 +79,7 @@
 | pytorch/pytorch **#178891**（2026-04-06 合并） | sm_121 aarch64 构建支持 |
 | pytorch/pytorch **#181379** | sm_120 cuDNN SDPA 仅 head_dim≤128；Qwen4 head_dim=256 ⇒ 回退 eager |
 | pytorch/pytorch **#201023** | 集成 GPU 上 `garbage_collection_threshold` 是 no-op，可冻机 ⇒ 改用 `PYTORCH_CUDA_ALLOC_CONF=per_process_memory_fraction:0.75` |
-| pytorch/pytorch **#190448 / #208163 / #206222 / #206235 / #154260** | 原生 win-arm64 CUDA 不可用（CMake 硬编码 lib/x64；无 MSVC NEON ATen；无 CPU 量化引擎；PyPI 无 win-arm64 轮子）⇒ 训练只在 Linux/WSL 侧 |
+| pytorch/pytorch **#190448 / #208163 / #206222 / #206235 / #154260** | 原生 win-arm64 CUDA 不可用（CMake 硬编码 lib/x64；无 MSVC NEON ATen；无 CPU 量化引擎；PyPI 无 win-arm64 轮子）⇒ 训练只能在**另一台 Linux 机器/容器**上做（WSL2 已剔除），产物拷回本机部署 |
 | pytorch/pytorch #204035 / #204021 | rowwise FP8 `_scaled_mm` 未对 sm_121a 构建 |
 | pytorch/pytorch #203213 | cuDNN LSTM 在 sm_12x 慢 5–40× |
 

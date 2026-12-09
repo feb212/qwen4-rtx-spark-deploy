@@ -445,7 +445,7 @@ function Get-QwsFinetuneProfile {
     }
     $warn += '无公开的 Qwen4 QLoRA 最小内存实测值；下列档位是按 Unsloth CI 断言(<40GB@4bit,bs1,2048tok,不含engram)推导。'
     $warn += 'engram(38.1GiB) 必须 UNSLOTH_FROZEN_TABLE=disk，否则 ~78GiB 超过整机内存。'
-    $warn += 'Windows on Arm 上 PyTorch 无法构建 CUDA 后端(pytorch#190448 open)：训练必须在 Linux/WSL2 内进行。'
+    $warn += 'Windows on Arm 上 PyTorch 无法构建 CUDA 后端(pytorch#190448 open)：训练只能在 Linux 侧做（scripts/10-finetune.sh，实验性）。'
 
     return [pscustomobject]@{
         LoadIn4Bit            = $true

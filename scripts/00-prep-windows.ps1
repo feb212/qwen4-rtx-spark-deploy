@@ -39,17 +39,39 @@
        注意：出厂 BitLocker(XTS-AES-128) + NTFS 会把 4K 随机读从 1.67M IOPS 打到约 300K IOPS，
        所以任何"把 20GB engram 丢 NVMe 上随机读"的方案都会撞这面墙。
 
+    7) 防止休眠（跑一次模型几十分钟，机器一睡就全废）
+       把"接通电源时"的 睡眠 / 休眠 / 关闭硬盘 三项超时全部设为「从不」
+       （powercfg /change standby-timeout-ac 0 等）。关屏不影响计算，所以默认不动；
+       只有接了显示器、又碰上 DGX Spark "HDMI 深睡唤不醒" 的已知问题时才加 -KeepMonitorOn。
+       另附 powercfg /requests 的占用者列表，用来解释"改了设置还是睡"。
+       依据：RTX Spark 移植指南 Power 章 —— 官方建议推理用 Performance 模式，且 P0 只在 AC 下保证。
+
+    8) GPU carveout（统一内存里真正划给 GPU 的那一段 = 你理解的"显存"）
+       这台机器上没有"显存"开关，只有统一内存的 carveout。口径必须用 DXGI 的
+       DedicatedVideoMemory：官方明文 cudaMemGetInfo 报的是 dedicated+shared 总预算、
+       nvmlDeviceGetMemoryInfo_v2 只报 carveout ⇒ nvidia-smi 的数字不能当"还剩多少显存"。
+       本脚本用 lib/Hardware.ps1 读出真实 carveout，并按官方 clamp 公式
+       （shared = post-carveout − 16GB，夹到 post-carveout 的 50%~80%）给出派生估算。
+       关于"调到 48GB"：NVIDIA 公开的 DGX Spark UEFI 文档只有 Display Reserved Memory
+       （Auto/0.5/1/2/4GB），**没有 48GB 这一档**，也没有 NVIDIA 验证过的 48GB 预设
+       （64GB 机器的官方预设最高 36GB）。能不能设、怎么设，取决于 OEM 固件 —— 见脚本内提示，
+       标了现场核对。
+
 .NOTES
     需要管理员权限才能 -Apply。默认不带 -Apply 时是纯只读体检，可以放心先跑一遍。
 .EXAMPLE
     pwsh -File scripts\00-prep-windows.ps1            # 只体检
     pwsh -File scripts\00-prep-windows.ps1 -Apply     # 体检 + 修复（需管理员）
+    pwsh -File scripts\00-prep-windows.ps1 -Apply -KeepMonitorOn   # 连关屏一起关掉
 #>
 [CmdletBinding()]
 param(
     [switch]$Apply,
     [int]$Port = 9931,
-    [switch]$AllowNonSpark
+    [switch]$AllowNonSpark,
+    # 默认只关"睡眠/休眠/硬盘断电"，不动关屏（关屏不影响计算）。接了显示器、又碰上
+    # DGX Spark "HDMI 深睡唤不醒" 的已知问题时，加这个开关一起把关屏关掉。
+    [switch]$KeepMonitorOn
 )
 
 $ErrorActionPreference = 'Stop'
@@ -160,6 +182,57 @@ if ($activeGuid -notmatch $highGuid) {
     Ok '电源计划已是 High performance。'
 }
 
+# ---- 2b. 防止休眠（推理一跑就是几十分钟，机器一睡全部前功尽弃）----
+# 一手依据：docs.nvidia.com/rtx-spark/rtx-spark-porting-guide/latest/power/index.html
+#   —— 官方建议 AI 推理用 Performance 模式，且 P0 只在 AC 下保证。睡眠/休眠/硬盘断电
+#   三项只要有一个开着，长任务就会被打断，而且醒来后 GPU 状态不一定恢复。
+Log '检查睡眠 / 休眠 / 硬盘断电超时（长任务必须全部关掉）'
+# powercfg /q 的输出是本地化的（中文系统写"当前交流电源设置索引"），不能按英文字匹配。
+# 但输出里带 0x 前缀的只有 AC / DC 两个设置索引（GUID 不带 0x），且 AC 在前 DC 在后，
+# 所以取第一个 0x 值就是 AC 超时秒数。
+$sleepItems = @(
+    @{ Alias = 'STANDBYIDLE';   Sub = 'SUB_SLEEP'; Flag = 'standby-timeout-ac';   Label = '睡眠（接通电源）' }
+    @{ Alias = 'HIBERNATEIDLE'; Sub = 'SUB_SLEEP'; Flag = 'hibernate-timeout-ac'; Label = '休眠（接通电源）' }
+    @{ Alias = 'DISKIDLE';      Sub = 'SUB_DISK';  Flag = 'disk-timeout-ac';      Label = '关闭硬盘（接通电源）' }
+)
+foreach ($it in $sleepItems) {
+    $q = (powercfg /q SCHEME_CURRENT $it.Sub $it.Alias 2>$null | Out-String)
+    $hexes = [regex]::Matches($q, '0x([0-9a-fA-F]{1,8})')
+    $acSec = $null
+    if ($hexes.Count -ge 1) { try { $acSec = [Convert]::ToUInt64($hexes[0].Groups[1].Value, 16) } catch { $acSec = $null } }
+    if ($null -eq $acSec) {
+        Warn "$($it.Label)：读不到超时值（powercfg 输出解析失败），按未设置处理。"
+    } elseif ($acSec -eq 0) {
+        Ok "$($it.Label) = 从不。"
+        continue
+    }
+    if ($null -ne $acSec -and $acSec -ne 0) {
+        Bad ("{0} = {1}s。跑一次模型几十分钟，中途睡眠等于白跑。" -f $it.Label, $acSec)
+        $script:blockers.Add("$($it.Label) 未关闭")
+    }
+    if ($Apply) {
+        powercfg /change $it.Flag 0 | Out-Null
+        Ok "$($it.Label) 已设为「从不」（powercfg /change $($it.Flag) 0）。"
+        $script:fixes.Add($it.Label)
+    } elseif ($null -eq $acSec -or $acSec -ne 0) {
+        Warn "体检模式：加 -Apply 可执行 powercfg /change $($it.Flag) 0。"
+    }
+}
+if ($KeepMonitorOn) {
+    # 关屏不影响计算，所以默认不动它。但 DGX Spark 有已知问题：HDMI 深睡后可能唤不醒，
+    # 接了显示器的机器建议加 -KeepMonitorOn（现场核对：不接显示器时没必要）。
+    powercfg /change monitor-timeout-ac 0 | Out-Null
+    Ok '显示器超时已设为「从不」（-KeepMonitorOn）。'
+    $script:fixes.Add('显示器超时')
+}
+# 谁在阻止睡眠（只有管理员能看到完整列表）。这解释的是"改了还是睡"，不是"改了不睡"。
+$req = (powercfg /requests 2>$null | Out-String)
+$blocked = @($req -split "`r?`n" | Where-Object { $_ -and $_ -notmatch '^\s*(DISPLAY|USB|NETWORK| multimedia|ADMIN|CONSENT|AWAYMODE|PRESENTATION|PROG(?:RAM)?|HIGH_PERF|RTCWAKE|GROUP):\s*$' -and $_ -notmatch 'None|无' -and $_ -notmatch '^Available\s+Energy\s+Requests' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+if ($blocked.Count) {
+    Warn '当前有进程在持有电源请求（powercfg /requests），它们能让机器保持清醒，也可能掩盖真实设置：'
+    $blocked | Select-Object -First 8 | ForEach-Object { Info "  $_" }
+}
+
 # ------------------------------------------------------------------ 3. 锁定内存页
 Log '检查"锁定内存页"权限（大页 / KV cache TLB）'
 $priv = (whoami /priv 2>$null | Out-String)
@@ -210,8 +283,8 @@ if (-not $drv) {
     Info "驱动 $drv（NVIDIA 官方 RTX Spark 实测驱动 $DRV_RECOMMENDED）"
     $drvV = [version]$drv
     if ($drvV -lt [version]'580.65') {
-        # 580.65 同时是 WSL2 里 linux-aarch64 CUDA13 引擎的下限
-        Bad "驱动 $drv < 580.65，WSL2 侧的 CUDA13 Arm64 引擎会拒绝运行。"
+        # 580.65 是 Strata 的 cuda13 引擎包 manifest 里的 min_driver.nvidia（一手数据）
+        Bad "驱动 $drv < 580.65，Strata 的 cuda13 引擎包会拒绝运行（manifest 里 min_driver.nvidia = 580.65）。"
         $script:blockers.Add("驱动 $drv 过旧")
     } else { Ok "驱动 $drv 达标。" }
 }
@@ -260,57 +333,49 @@ if ($PSVersionTable.PSVersion.Major -ge 7) {
     }
 }
 
-# ------------------------------------------------------------------ 8. WSL2（Strata / DSH / 微调要用）
-Log '检查 WSL2（Strata、DeepSeek Harness、LoRA 微调都只能在 Linux 侧跑）'
-# 为什么需要它：Strata 的 install.ps1 **明确拒绝** Windows-on-ARM，v0.2.29 也没有
-# windows-arm64 资源；它自己的 issue #7395 写着"Via WSL2, Strata already runs ARM-native
-# on this machine"。同理 PyTorch 原生 win-arm64 + CUDA 不可用（PyTorch #190448 等仍 open），
-# 所以训练必须在 WSL2 Ubuntu-24.04 或裸机 Linux。
-$wsl = Get-Command wsl.exe -ErrorAction SilentlyContinue
-if (-not $wsl) {
-    Warn '没有 wsl.exe。Strata / DSH / LoRA 微调三条路都走不了（llama.cpp 原生 Windows 不受影响）。'
-    if ($Apply) {
-        Log '启用 WSL2（需要重启）'
-        & wsl.exe --install --no-launch | Out-Null
-        $script:fixes.Add('WSL2（需重启）')
-        Warn 'WSL 安装完成后**重启**，再执行：wsl --install -d Ubuntu-24.04'
+# ------------------------------------------------------------------ 8. GPU carveout（统一内存里真正划给 GPU 的那一段）
+Log '检查 GPU carveout（"显存"到底分了多少）'
+# 一手依据：docs.nvidia.com/rtx-spark/rtx-spark-porting-guide/latest/uma/index.html
+#   统一内存分三段：专用 carveout / 共享系统内存 / 仅 CPU 可用；
+#   "The nominal shared system memory size is the post-carveout capacity minus 16 GB.
+#    That value is clamped to a minimum of 50% and a maximum of 80% of the post-carveout capacity."
+# 口径必须是 DXGI：同站 umacuda.html 明说 cudaMemGetInfo 报的是 dedicated+shared 的总预算、
+#   nvmlDeviceGetMemoryInfo_v2 只报 carveout ⇒ nvidia-smi 那个数字不能当"还剩多少显存"用。
+#   只有 DXGI 的 DedicatedVideoMemory / SharedSystemMemory 给出真实拆分。
+. (Join-Path $PSScriptRoot '..\lib\Hardware.ps1')
+try { $hwSnap = Get-QwsHardware } catch {
+    $hwSnap = $null
+    Warn "读 DXGI 失败（$($_.Exception.Message)）。无桌面会话（如纯 SSH）时 DXGI 可能拿不到数据，用 install.ps1 -GpuBudgetGb 手动指定。"
+}
+if ($hwSnap) {
+    $carve = [double]$hwSnap.GpuBudgetGb
+    $total = [double]$hwSnap.TotalRamGb
+    Info ("DXGI DedicatedVideoMemory ≈ {0}GB / 总内存 {1}GB（来源：{2}）" -f $carve, $total, $hwSnap.BudgetSource)
+    if ($carve -gt 0 -and $total -gt $carve) {
+        # 下面是按官方 clamp 公式**派生**的估算，不是 NVIDIA 公布过的对照表（现场核对）。
+        $post = $total - $carve
+        $shared = [math]::Max($post * 0.50, [math]::Min($post * 0.80, $post - 16))
+        Info ("派生估算：carveout {0}GB ⇒ 共享段 ≈ {1}GB、仅 CPU 段 ≈ {2}GB（clamp 公式算的，现场核对）" -f `
+              $carve, [math]::Round($shared, 1), [math]::Round($post - $shared, 1))
     }
-} else {
-    # 不要用 `wsl -l -d` 的输出来判断：wsl.exe 输出是 **UTF-16LE**，PowerShell 按控制台代码页
-    # 解会直接变成乱码（实测踩过），而且老版 in-box WSL 不认 `-l -d` 会打印帮助文本。
-    # 注册表 Lxss 下的 DistributionName 是最稳的枚举方式；再退回 -l -q 并强制 WSL_UTF8=1。
-    $distros = @()
-    $lxss = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss'
-    if (Test-Path $lxss) {
-        $distros = @(Get-ChildItem $lxss -ErrorAction SilentlyContinue | ForEach-Object {
-            (Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue).DistributionName
-        }) | Where-Object { $_ }
+    if ($carve -gt 0 -and $carve -lt 34) {
+        Bad ("carveout 只有 {0}GB，低于 NVIDIA 给 35B-A3B 档定的 min_vidmem_gb=34。要么调高 carveout，要么换更小的模型。" -f $carve)
+        $script:blockers.Add("carveout $carve GB 不足")
+    } elseif ($carve -gt 0 -and $carve -lt 40) {
+        Warn ("carveout {0}GB：跑 UD-Q4_K_XL 可以，想上 UD-Q5_K_XL 或更大 ctx 就紧张。" -f $carve)
+    } elseif ($carve -gt 0) {
+        Ok ("carveout {0}GB，够跑 UD-Q5_K_XL 档。" -f $carve)
     }
-    if (-not $distros) {
-        $env:WSL_UTF8 = '1'   # 新版 wsl.exe 支持，强制 UTF-8 输出
-        $raw = (& wsl.exe -l -q 2>$null | Out-String)
-        $distros = @($raw -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -notmatch 'Copyright|Usage|wsl\.exe' })
-    }
-    # 注意别写 `if ($distros -notmatch ...)`：对空数组它返回空数组 = 假，
-    # 会在"一个发行版都没装"时错误地走进"已就绪"分支。必须显式转成布尔。
-    $has2404 = (@($distros | Where-Object { $_ -match 'Ubuntu-24\.04' })).Count -gt 0
-    if (-not $has2404) {
-        Warn "已装发行版：$(if ($distros) { $distros -join ', ' } else { '（无）' })；没有 Ubuntu-24.04。"
-        Warn '  linux-aarch64 的 CUDA13 引擎要求 glibc >= 2.39，也就是 Ubuntu 24.04（或 DGX OS 7）。'
-        if ($Apply) {
-            Log '安装 Ubuntu-24.04'
-            & wsl.exe --install -d Ubuntu-24.04 --no-launch | Out-Null
-            $script:fixes.Add('Ubuntu-24.04')
-        } else {
-            Warn '体检模式：加 -Apply 可安装 Ubuntu-24.04。'
-        }
-    } else {
-        Ok 'Ubuntu-24.04 就绪。'
-        # WSL2 里的 nvidia-smi 在 Spark 上会**误报**空闲显存（llama.cpp#31670），
-        # 所以这里只验证 GPU 可见，不采信它报的数字。
-        $smi = (& wsl.exe -d Ubuntu-24.04 -- nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>$null | Out-String).Trim()
-        if ($smi -match '\d') { Ok "WSL2 内可见 NVIDIA GPU（$smi）。注意：WSL2 报的显存数字在 Spark 上不可信。" }
-        else { Warn 'WSL2 内看不到 nvidia-smi。检查 NVIDIA 驱动是否带 WSL2 支持组件。' }
+    if ($carve -gt 0 -and $carve -lt 48) {
+        Warn '想把"显存"调到 48GB：这台机器上唯一能改的就是统一内存的 carveout，别去系统里找"显存"开关。'
+        Warn '  改法（**现场核对**）：重启进 UEFI/Firmware 设置找显存保留项，或用 OEM 控制中心的 GPU 内存分配。'
+        Warn '  NVIDIA 公开的 DGX Spark UEFI 文档里只有一个 Display Reserved Memory'
+        Warn '  （Advanced → Advanced Menu → Display Reserved Memory，Auto/0.5/1/2/4GB，headless 下 Auto=0.5GB），'
+        Warn '  **没有 48GB 这一档** ⇒ 能不能设到 48GB 取决于 OEM 固件，本套件没有实机验证过。'
+        Warn '  ⚠ 48GB 也不是 NVIDIA 验证过的预设：64GB 机器的官方预设最高 36GB。按 clamp 公式，'
+        Warn '  carveout 48GB 时后 carveout 只剩 16GB、共享段约 8GB、仅 CPU 段约 8GB ——'
+        Warn '  Windows + Strata + 页面文件挤在 8GB 里，很可能反而更慢甚至分配失败（页面文件那项务必先设够）。'
+        Warn '  改完重跑本脚本，确认 DXGI 的 DedicatedVideoMemory 真的变了才算数（nvidia-smi 不算）。'
     }
 }
 

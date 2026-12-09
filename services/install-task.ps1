@@ -1,10 +1,15 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-    把 llama-server 注册成 Windows 计划任务（开机自启 + 无人值守）。
+    把推理服务注册成 Windows 计划任务（开机自启 + 无人值守）。
 
 .DESCRIPTION
-    为什么必须走计划任务、而且必须改两个设置 —— 这是上游实测数据（Strata docs/DETAILS.md:155-181，
+    支持两个底座（-Engine）：默认 strata = Strata 原生 Windows x64；llama = llama.cpp 备胎。
+    为什么必须有这个任务：Strata **没有** `strata service install`，官方也没有任何开机自启注册
+    （docs/INSTALL.md 的 CLI 表里没有 service 子命令），所以自启只能自己上 Task Scheduler。
+    `strata launch --yes --no-tui` 会把服务留在后台，配合本任务即可无人值守。
+
+    为什么必须改两个设置 —— 这是上游实测数据（Strata docs/DETAILS.md:155-181，
     同一个 binary 同一套参数）：
 
         双击 / 终端 / SSH 启动        1.42-1.52 GiB/s（约 35s 加载完专家表）
@@ -24,7 +29,8 @@
 
 .EXAMPLE
     pwsh -File services\install-task.ps1 -DryRun          # 只看要干什么
-    pwsh -File services\install-task.ps1                   # 注册
+    pwsh -File services\install-task.ps1                   # 注册（默认底座 Strata，端口自动 8080）
+    pwsh -File services\install-task.ps1 -Engine llama     # 备胎底座（端口自动 9931）
     pwsh -File services\install-task.ps1 -Unregister       # 删除
 #>
 [CmdletBinding()]
@@ -33,7 +39,12 @@ param(
     # 不能在参数默认值里用 $PSScriptRoot：默认值表达式在 param 块绑定之前求值，那时它还是空串，
     # 直接 Split-Path 会抛 "Cannot bind argument ... empty string"。留空，到下面再算。
     [string]$RepoRoot   = '',
-    [int]$Port          = 9931,
+    # 底座。必须跟 install.ps1 里记进 profile.json 的一致，否则任务起的是另一个引擎。
+    [ValidateSet('strata', 'llama')]
+    [string]$Engine     = 'strata',
+    # 0 = 不传给 install.ps1，让它按底座选（Strata 8080 / llama 9931）。
+    # 注意：Strata 侧我们没有 --port 的文档依据，改端口只会让健康检查指错地方。
+    [int]$Port          = 0,
     [double]$GpuBudgetGb = 0,
     # 3 = NORMAL。0=REALTIME 1=HIGH 2=ABOVE_NORMAL 3=NORMAL 4=BELOW_NORMAL
     # 5=IDLE_LOW 6=IDLE_BELOW_NORMAL 7=IDLE_NORMAL（计划任务的默认值，就是那个慢 28 倍的）
@@ -84,19 +95,27 @@ if ($null -eq $pwsh) {
     Die '没找到 pwsh.exe。install.ps1 是 #Requires -Version 7.0，计划任务必须调 PowerShell 7 而不是 5.1。
 安装：winget install Microsoft.PowerShell'
 }
-if ($Port -lt 1 -or $Port -gt 65535) { Die "端口 $Port 不合法。" }
+if ($Port -lt 0) { Die "-Port 不能为负；0 表示按底座自动选端口。" }
+if ($Port -gt 0 -and ($Port -lt 1 -or $Port -gt 65535)) { Die "端口 $Port 不合法。" }
+# 健康检查/提示用的端口：显式给了就用它，否则按底座取默认值（Strata 8080 / llama 9931）。
+$probePort = if ($Port -gt 0) { $Port } elseif ($Engine -like 'strata*') { 8080 } else { 9931 }
 
-# llama-server 是 Start-Process 起的独立子进程，任务本身退出不会带走它 —— 先确认这一点再注册，
-# 否则用户会遇到"任务显示已完成、服务却没了"。
-$serverLib = Join-Path $RepoRoot 'lib\Server.ps1'
-if (Test-Path $serverLib) {
-    $libText = Get-Content $serverLib -Raw -Encoding UTF8
+# 推理服务是 Start-Process 起的独立子进程，任务本身退出不会带走它 —— 先确认这一点再注册，
+# 否则用户会遇到"任务显示已完成、服务却没了"。两个底座各查各的文件。
+$serverLibs = @(
+    (Join-Path $RepoRoot 'lib\Server.ps1'),   # llama.cpp
+    (Join-Path $RepoRoot 'lib\Engine.ps1')    # Strata（Start-QwsStrataWindows）
+)
+foreach ($lib in $serverLibs) {
+    if (-not (Test-Path $lib)) { continue }
+    $libText = Get-Content $lib -Raw -Encoding UTF8
     if ($libText -notmatch 'Start-Process[\s\S]{0,200}-PassThru') {
-        Warn 'lib/Server.ps1 里没看到 Start-Process -PassThru，任务退出后服务可能随之结束，请人工确认。'
+        Warn "$(Split-Path $lib -Leaf) 里没看到 Start-Process -PassThru，任务退出后服务可能随之结束，请人工确认。"
     }
 }
 
-$argLine = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -Stage serve -Port {1}' -f $installer, $Port
+$argLine = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -Stage serve -Engine {1}' -f $installer, $Engine
+if ($Port -gt 0) { $argLine += ' -Port {0}' -f $Port }
 if ($GpuBudgetGb -gt 0) { $argLine += ' -GpuBudgetGb {0}' -f $GpuBudgetGb }
 
 Log "任务名   ：$TaskName"
@@ -154,7 +173,8 @@ Warn @"
 下一步（脚本做不到，必须你本人做）：
   1) secpol.msc → 本地策略 → 用户权限分配 → 「锁定内存页」→ 加入 $env:USERNAME
   2) **注销再登录**（不注销大页不生效），然后 schtasks /run /tn "$TaskName"
-  3) 验证：Invoke-RestMethod http://127.0.0.1:$Port/health   期望 loaded=true
+  3) 验证：Invoke-RestMethod http://127.0.0.1:$probePort/health   期望 loaded=true
+     （$Engine 底座的默认端口就是 $probePort；Strata 是 8080，llama-server 是 9931，别混）
 "@
 
 if ($fail -gt 0) {

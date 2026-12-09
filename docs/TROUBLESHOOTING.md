@@ -13,8 +13,9 @@
 
 ### 1.2 `nvidia-smi` 说显存够用，llama.cpp/Strata 却说装不下（或反过来）
 - **原因**：内存口径互相矛盾。NVML `nvmlDeviceGetMemoryInfo_v2` 只报 carve-out；
-  WSL2 `nvidia-smi` 只报 carve-out 且在 Spark 上**虚报可用值**（llama.cpp #31670）；
-  `cudaMemGetInfo` = dedicated+shared；Strata #4579 原话："Windows reports about 64 GiB of
+  `nvidia-smi` 也只报 carve-out 且在 Spark 上**虚报可用值**（llama.cpp #31670）；
+  `cudaMemGetInfo` = dedicated+shared 之和的预算（比真实 carve-out 大得多）；
+  Strata #4579 原话："Windows reports about 64 GiB of
   system RAM while CUDA reports about 110 GiB of VRAM"。
 - **修法**：规划只认 `lib\Hardware.ps1` 的预算链（手动 `-GpuBudgetGb` > DXGI
   `DedicatedVideoMemory` > 官方钳位公式）。验收只认服务自己的健康端点。别看 nvidia-smi。
@@ -43,16 +44,39 @@
   验证：`Get-NetFirewallRule -DisplayName '*qwen4*' | Get-NetFirewallProfile` 之类核对。
 
 ### 2.4 PowerShell 5.1 跑 install.ps1 报莫名其妙的语法/引号错
-- **原因**：5.1 有引号处理 bug（社区确认），本套件只支持 **PowerShell 7（pwsh）**。
+- **原因**：5.1 有引号处理 bug（社区确认），`install.ps1` 顶部是 `#Requires -Version 7.0`。
 - **修法**：`winget install Microsoft.PowerShell` 后用 `pwsh -File install.ps1`。
+  （`scripts\` 与 `tools\` 下的脚本在 5.1 下也能解析，本仓库对编码/语法做了双重约束，
+  但**统一按 pwsh 7 出文档**，别混着测。）
 
-## 3. Strata（WSL2）专属
+### 2.5 服务跑一半消失 / 加载到一半停住 / 早上来就没了
+- **原因**：机器睡了或进了休眠。35B 的权重加载要几十秒到几分钟，中途睡眠 = 前功尽弃；
+  计划任务无人值守时"没人动键盘 → 待机 → 服务消失"尤其常见。
+- **修法**：`pwsh -File scripts\00-prep-windows.ps1 -Apply`（第 2 步的"2b 防止休眠"会把接电时的
+  待机/休眠/硬盘关闭全设成"从不"）。想连显示器一起不关：加 `-KeepMonitorOn`。
+  排查谁在捣乱：`powercfg /requests`；核对设置：`powercfg /query SCHEME_CURRENT SUB_SLEEP`。
+  另外**必须插着交流电** —— 端口指南明确 P0 只在 AC 下完全可用，靠电池会降频。
+
+### 2.6 想"把显存调到 48GB"，或调完之后反而变慢
+- **先看清现状**：`pwsh -File scripts\00-prep-windows.ps1` 第 8 步用 DXGI 打印
+  `DedicatedVideoMemory` / `SharedSystemMemory` 的真实划分。别信 `nvidia-smi`（见 1.2）。
+- **它不是运行时开关**：carve-out 只能重启进固件设置改（OEM 里命名各家不同）。
+  NVIDIA 验证过的预设是 8/16/24/28/32/36/78/79GB，**64GB 机器的最高验证档是 36GB**；
+  48GB 正好落在"允许、但不在验证预设列表里"的位置。
+- **代价是真实的**：按官方共享段公式（post-carveout − 16GB，钳在 50%~80%）推算，
+  carve-out 48GB 时 CPU-only 侧只剩约 **8GB**。engram mmap、page-in、OS 都靠这部分，
+  调过头会变慢 —— 这不是猜测，是那条公式的直接后果。
+- **调坏了怎么办**：进同一个固件页面改回调前的值。**动手前记录原值是前置动作**，
+  不同 OEM/批次的可选值与默认值都可能不同（现场核对项）。
+
+## 3. Strata（原生 Windows x64 底座）专属
 
 ### 3.1 `strata launch` 退出码 0，但模型根本没在跑
 - **原因**：launch 可能**只完成了下载**就退出 0。退出码不是就绪信号。
-- **修法**：唯一就绪判据是 `curl -s -m 5 http://127.0.0.1:8080/health` 里
-  **`"loaded": true`**。套件与 healthcheck 脚本都按此把关。另记：**exit 7** = `--yes`
-  无法停掉运行中的模型；**exit 8** = `--start-again` 失败。
+- **修法**：唯一就绪判据是 `curl.exe -s -m 5 http://127.0.0.1:8080/health` 里
+  **`"loaded": true`**（PowerShell 里必须写 `curl.exe`，裸 `curl` 是 `Invoke-WebRequest` 的别名），
+  或直接 `pwsh -File scripts\07-healthcheck.ps1 -Strata`。套件与 healthcheck 脚本都按此把关。
+  另记：**exit 7** = `--yes` 无法停掉运行中的模型；**exit 8** = `--start-again` 失败。
 
 ### 3.2 加了个旗标，Strata 直接 exit 2
 - **原因**：`STRATA_SERVE_FLAGS` 是白名单制，白名单外旗标 → **exit 2**。白名单内容本身
@@ -83,13 +107,28 @@
   非 thinking：0.7/0.8/20/0/presence 1.5 + `--chat-template-kwargs '{"enable_thinking": false}'`）。
   套件生成配置时已内置。
 
-### 3.7 Q8 大 ctx 在 WSL 下 ~96s prefill 后 OOM（`the token id buffer (out of memory)`）
-- **原因**：Strata #8663：WSL 下 UD-Q8_K_XL@256K 被加载进 **Shared** 内存。
-- **修法**：WSL 路线用 UD-Q4_K_XL / ctx 65536（套件默认）；要 Q8 上原生 Windows llama.cpp 路线。
+### 3.7 Q8 大 ctx 加载 ~96s prefill 后 OOM（`the token id buffer (out of memory)`）
+- **原因**：Strata #8663：UD-Q8_K_XL@256K 被放进了 **Shared** 内存段。这不是你能指定的 ——
+  NVIDIA 端口指南原话 *"Allocation placement is non-configurable"*，由驱动决定落 dedicated 还是 shared。
+- **修法**：用套件默认档位 UD-Q4_K_XL / ctx 65536；要 Q8 或 256K ctx，改用 llama.cpp 备胎路线并自己承担风险。
+  先核对真实 carve-out（`pwsh -File scripts\00-prep-windows.ps1` 第 8 节会打印 DXGI 读数）。
 
 ### 3.8 用 Control UI 改 Q8 PLE 后起不来
 - **原因**：Strata #8196：Control 会重规划 Q8 PLE 并失败。
 - **修法**：用 CLI `strata launch` 参数化起服务，别在 Control 里改档位。
+
+### 3.9 官方那条 `install.ps1` 在 Spark 上直接报"不支持的架构"
+- **原因**：上游社区安装脚本 L103–106 有架构闸门，非 AMD64 一律拒绝（这是它的**设计**，不是坏了）。
+- **修法**：别用那个脚本。直接双击 `Strata-0.2.29-windows-x64-setup.exe`（官方 INSTALL.md：装在
+  当前用户下、不需要管理员权限），ARM64 上靠 x64 模拟运行。`pwsh -File install.ps1 -Stage engine`
+  会引导你，并在检测不到 CLI 时给出下一步。⚠ setup.exe 是否自动下载引擎、CLI 的绝对路径，都还要现场核对。
+
+### 3.10 Strata 是 x64 版，会不会慢得没法用？
+- **原因**：x64 二进制在 ARM64 上由 Prism 翻译，**只有 CPU 指令走模拟，GPU 代码原生执行**
+  （NVIDIA 端口指南 umacuda 一节）。
+- **修法**：推理主要吃 GPU，实测能正常部署（用户实机验证）。但**模拟开销没有一手数字**，
+  所以别拿别人的 tok/s 当基线：`pwsh -File scripts\06-bench.ps1` 测你自己的数，
+  要对比就把 llama.cpp（原生 arm64）备胎跑同一 prompt 对照。
 
 ## 4. llama.cpp（原生 Windows）专属
 
@@ -107,22 +146,27 @@
 - **原因**：llama.cpp 要求 `--lazy-mode on` 必须配 `--load-mode mmap`。
 - **修法**：成对使用（engram 落盘的标准组合就是 `--load-mode mmap --lazy-mode on`）。
 
-### 4.4 WSL2 里 `nvidia-smi` 显示的可用显存比 Windows 侧乐观
-- **原因**：llama.cpp #31670，Spark 上 WSL2 驱动虚报。
-- **修法**：见 1.2；一切以真实分配结果为准。
+### 4.4 `nvidia-smi` 显示的可用显存比真实 carve-out 乐观
+- **原因**：llama.cpp #31670（WSL2 场景下发现的驱动虚报）；且 `cudaMemGetInfo` 报的是
+  dedicated+shared 之和，比 carve-out 大得多。
+- **修法**：见 1.2；一切以真实分配结果为准，规划用 `lib\Hardware.ps1` 的 DXGI 读数。
 
 ## 5. 下载与模型
 
 ### 5.1 下载把整仓 62GB+ 都拉下来了
 - **原因**：`--all`。UD-Q8_K_XL 整仓 62.3GB + engram 21.8GB，64GB 机器必爆。
-- **修法**：用 `lib\Model.ps1`/`02-download-model.sh` 的精确 `--include` 分片路径；
+- **修法**：用 `lib\Model.ps1`（即 `install.ps1 -Stage model`）的精确 `--include` 分片路径；
   永远不要手敲 `--all`。
 
 ### 5.2 HF 下载卡在 xet 通道 / 反复断
 - **原因**：无以太网口 + Wi-Fi 7 环境下的传输通道问题；xet 后端在弱网下更难恢复。
 - **修法**：保持 `HF_HUB_DISABLE_XET=1`（套件默认）；重跑下载脚本续传。
 
-## 6. 微调（WSL2）
+## 6. 微调（实验性，在另一台 Linux 机器上）
+
+> `10-finetune.sh` / `11-export-gguf.sh` 是**实验性**路径：原生 Windows-on-Arm 的 PyTorch+CUDA
+> 不可用（pytorch #190448 等四个 issue），所以训练必须在**任意一台 Linux 机器/容器**上做，
+> 产出的 GGUF 再拷回本机用 Strata 部署。**不要**在本机 WSL2 里跑 —— WSL2 路线已整体剔除。
 
 ### 6.1 训练第一步 RSS 疯涨 / OOM
 - **原因**：engram 被拉进内存（默认不是磁盘）。
@@ -159,5 +203,5 @@
 ## 8. 还是不行？
 
 按顺序贴出：`pwsh -File tools\selftest.ps1` 输出、`strata launch ... --plan --output json`
-（WSL 路线）、服务 `/health` 或 `/v1/models` 响应、以及你对照本文哪一节失败。
+（底座是 Strata 时）、服务 `/health` 或 `/v1/models` 响应、以及你对照本文哪一节失败。
 不要先调 batch/ctx 碰运气——先确认页面文件、DXGI 预算读数和就绪判据这三个基本盘。

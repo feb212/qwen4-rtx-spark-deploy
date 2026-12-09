@@ -2,9 +2,11 @@
 
 在 **NVIDIA RTX Spark 64GB**（**Windows 11 on Arm64**，N1X = Arm Grace CPU + Blackwell RTX 集成 GPU，
 计算能力 12.1 / sm_121，64GB LPDDR5X 统一内存）上部署
-**Qwen/Qwen4-35B-A3B**（35B 总参 / 激活 3B 的 MoE + 20B engram + 2B MTP）的完整脚本与文档：
-默认 **llama.cpp 原生 Windows 底座**（OpenAI 兼容 API），另给 **WSL2 Strata 路线**和
-**WSL2 QLoRA 微调路线**。
+**Qwen/Qwen4-35B-A3B**（35B 总参 / 激活 3B 的 MoE + 20B engram + 2B MTP）的完整脚本与文档。
+**只用 PowerShell，一条路走到底**：默认底座 **Strata 原生 Windows x64**（官方一等平台
+`windows-x86_64`，在 ARM64 上经 x64 模拟运行，已实机验证可正常部署模型），备胎
+**llama.cpp 原生 CUDA-Arm64**（NVIDIA 第一方配方路径）。两条路互斥、**绝不静默回退**。
+LoRA 微调脚本是**实验性**功能：训练只能在另一台 Linux 机器/容器上做，产物 GGUF 拷回本机部署。
 
 > ⚠️ **RTX Spark ≠ DGX Spark。** 本仓库所有 RTX Spark 数字来自 NVIDIA 官方配方、CUDA 文档、
 > NVIDIA 论坛与真机实测调研；DGX Spark（GB10、273 GB/s、ConnectX-7 200GbE、DGX OS）的数据一律标注
@@ -21,24 +23,91 @@
 ## TL;DR — 30 秒上手
 
 ```powershell
-# 0) 以管理员身份运行 PowerShell 7（pwsh，不是 powershell.exe；5.1 会因引号 bug 失败，见 TROUBLESHOOTING）
-pwsh -File scripts\00-prep-windows.ps1 -Apply   # 页面文件≥128GiB、大页、防火墙、电源等 Windows 侧前置
+# 0) 以管理员身份运行 PowerShell 7（pwsh，不是 powershell.exe；5.1 会因引号 bug 失败，见 TROUBLESHOOTING 2.4）
+pwsh -File scripts\00-prep-windows.ps1 -Apply   # 页面文件≥128GiB、大页、防火墙、电源（含防休眠）、carveout 读数
 # 重启一次（页面文件要重启才生效；大页授权则要注销/重登，见 TROUBLESHOOTING 2.2）
-pwsh -File install.ps1                           # 默认 auto 档：检测硬件 → 选量化 → 下载 → 起服务 → 装 DSH
+pwsh -File install.ps1                           # 默认 Strata 底座：检测硬件 → 选量化 → 下载 → 起服务 → 装 DSH
 ```
 
 跑完后（收尾横幅同样会打印）：
 
 ```powershell
-# OpenAI 兼容 API: http://127.0.0.1:9931/v1
-dsh web --no-open --port 3080          # 浏览器界面
-dsh --profile headless '你好'           # 命令行
-pwsh -File scripts\07-healthcheck.ps1  # 冒烟
-pwsh -File scripts\06-bench.ps1        # 本机实测吞吐（本套件唯一的"性能承诺"就是让你自己量）
+# Strata 底座默认端点 http://127.0.0.1:8080/v1 ；备胎 llama-server 是 http://127.0.0.1:9931/v1
+dsh --profile web --no-open --port 3080  # 浏览器界面（实验性：上游无 win-arm64，跑的是 x64 模拟）
+dsh --profile headless '你好'             # 命令行
+pwsh -File scripts\07-healthcheck.ps1    # 冒烟（同时看 Strata 8080 与 llama 9931）
+pwsh -File scripts\06-bench.ps1          # 本机实测吞吐（本套件唯一的"性能承诺"就是让你自己量）
 ```
 
-Strata 底座（仅 WSL2）：`pwsh -File install.ps1 -Strata`（不会静默回退到 llama.cpp，失败就报错）。
-微调（仅 WSL2，Linux 侧）：`wsl -d Ubuntu-24.04 -- bash scripts/10-finetune.sh`。
+换底座（两条路互斥，**绝不静默回退**）：
+
+```powershell
+pwsh -File install.ps1 -Engine strata    # 默认：Strata 原生 Windows x64（官方一等平台 windows-x86_64）
+pwsh -File install.ps1 -Engine llama     # 备胎：llama.cpp CUDA-Arm64（NVIDIA 第一方配方，端口 9931）
+pwsh -File install.ps1 -Stage serve      # 分阶段跑：prep | engine | model | serve | dsh | all
+```
+
+微调（**实验性**，只能在另一台 Linux 机器/容器上做，产物 GGUF 拷回本机部署）：
+`bash scripts/10-finetune.sh` → `bash scripts/11-export-gguf.sh` → 拷回本机 →
+`pwsh -File install.ps1 -Stage serve` → `pwsh -File scripts\07-healthcheck.ps1`。
+
+---
+
+## Tips — 先做这两件事，成功率差别很大
+
+两条都是 NVIDIA 一手文档口径（出处见下表链接），不是玄学。
+
+### Tip 1 · Windows 电源管理：把睡眠/休眠彻底关掉
+
+推理一跑就是几十分钟，机器一睡前功尽弃，而且醒来后服务往往已经死了
+（见 [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) 2.5）。一条命令搞定：
+
+```powershell
+pwsh -File scripts\00-prep-windows.ps1 -Apply                       # 第 2b 节：睡眠/休眠/关闭硬盘 → 「从不」
+pwsh -File scripts\00-prep-windows.ps1 -Apply -KeepMonitorOn        # 接了显示器、又碰上"深睡唤不醒"才需要
+powercfg /requests                                                  # 还是睡？看谁在持有电源请求
+```
+
+默认**不动关屏**（关屏不影响计算）。为什么必须接电源：NVIDIA
+[RTX Spark 端口指南 · Power](https://docs.nvidia.com/rtx-spark/rtx-spark-porting-guide/latest/power/index.html)
+推荐 AI 推理用 **Performance Mode**（Balanced 可接受），并且原话
+*"The P0 state is fully available only when the system is operating on AC power"* ——
+**用电池时最高性能档不保证**。脚本会切高性能方案并检查是否 AC 供电。
+
+### Tip 2 · "把显存调到 48GB" = 调统一内存的 carve-out
+
+这台机器上**没有独立显存**，只有 64GB 统一内存里划出来的一段 **carve-out**（专用段）。
+它是**固件项、运行时不可改**（官方原话 *"carve-out is not a configurable setting at runtime"*，
+要重启进固件）。真实值只认 **DXGI** `DedicatedVideoMemory` —— `nvidia-smi` / `cudaMemGetInfo` 的口径
+都不是真实拆分（见 [docs/HARDWARE.md](docs/HARDWARE.md) 2.1）：
+
+```powershell
+pwsh -File scripts\00-prep-windows.ps1     # 第 8 节：打印当前 carve-out / 共享段 / 仅 CPU 段
+```
+
+按 NVIDIA 的 clamp 公式（*"The nominal shared system memory size is the post-carveout capacity
+minus 16 GB. That value is clamped to a minimum of 50% and a maximum of 80% of the post-carveout
+capacity."*）**派生**估算（不是官方对照表）：
+
+| carve-out | 共享段 ≈ | 仅 CPU 段 ≈ | 结论 |
+|---|---|---|---|
+| 8 GB（出厂常见） | 44.8 | 11.2 | 低于官方 `min_vidmem_gb=34`，35B-A3B 档跑不动 |
+| **36 GB** | 14 | 14 | **64GB 机器上 NVIDIA 验证过的最高档**，UD-Q4_K_XL 稳 |
+| **48 GB（你要调的）** | 8 | 8 | 可上 UD-Q5_K_XL，但**代价自负**，见下 |
+
+⚠️ **48GB 的三条代价，本套件不粉饰**：
+
+1. 官方验证过的预设是 **8/16/24/28/32/36/78/79 GB** —— **48 不在其中**，64GB 机器的验证上限是 **36**
+   （78/79 是 128GB 机器的档位）。
+2. 调到 48 后，Windows + Strata + 页面文件只能挤在剩下的 **~8GB 共享段 + ~8GB 仅 CPU 段**里，
+   很可能**反而更慢甚至 `allocation failed`**。所以页面文件（≥128GiB）**必须先设好**再调 carve-out。
+3. NVIDIA 公开的 UEFI 文档里唯一有记录的内存项是 DGX Spark 的 *Display Reserved Memory*
+   （Auto/0.5/1/2/4 GB），**既不是 RTX Spark 的 carve-out，也不是 48GB 这个量级** ⇒ 能不能设到 48
+   **取决于 OEM 固件**，本套件没有实机验证过（见 [docs/UNVERIFIED.md](docs/UNVERIFIED.md) C14）。
+
+操作纪律：**改前先记下原值**（截图固件菜单 + 存一份 DXGI 读数），改完重跑
+`pwsh -File scripts\00-prep-windows.ps1` 确认 DXGI 的 `DedicatedVideoMemory` **真的变了**才算数
+（`nvidia-smi` 变了不算），再用 `scripts\06-bench.ps1` 和 36GB 档对比；变慢就调回 36。
 
 ---
 
@@ -49,7 +118,7 @@ Strata 底座（仅 WSL2）：`pwsh -File install.ps1 -Strata`（不会静默回
 | 芯片 | N1X：Arm Grace CPU + Blackwell RTX **集成** GPU | NVIDIA 官方端口指南 |
 | 设备 ID | **0x2E03**（6144 CUDA 核笔记本）/ **0x2E13**（6144 核桌面）/ **0x2E06**（5120 核笔记本） | 官方枚举 |
 | 算力 | 计算能力 **12.1 / sm_121** | CUDA GPUs 表 |
-| 系统 | **仅 Windows 11 on Arm64**；官方口径 "Linux workloads require WSL2" | NVIDIA 文档 |
+| 系统 | **仅 Windows 11 on Arm64**；官方口径 "Linux workloads require WSL2"（指 Linux *工作负载*；**推理不需要 Linux** —— Strata x64 与 llama.cpp CUDA-Arm64 都是原生 Windows） | NVIDIA 文档 |
 | 内存 | 64GB LPDDR5X（另有 128GB SKU）；256-bit LPDDR5X-9400，标称 **~300 GB/s** | 官方端口指南措辞 |
 | 实测内存带宽 | CPU STREAM Triad **122.1 GB/s**、延迟 251 ns（单次实测，勿当定律，见 UNVERIFIED A） | 调研存档实测 |
 | CPU 拓扑 | 10× Cortex-X925(P) + 10× Cortex-A725(E)，**E 核先枚举、P/E 交错**；亲和性掩码 E=`0x07C1F`、P=`0xF83E0` | 调研存档实测 |
@@ -133,25 +202,38 @@ Q8_0 21.76 / Q5_1 15.36 / IQ4_NL 11.52 GB。
 
 ## 4. 架构决策，说人话版
 
-- **默认底座 = llama.cpp 原生 Windows**，因为它是 **NVIDIA 第一方配方唯一验证过的路径**
-  （local-ai-inference-recipes 里 35B-A3B 的命令、min_vidmem_gb=34、端口 9931；注意该仓库自带
-  "AI-assisted, verify yourself" 免责声明）。
-- **Strata 在 RTX Spark 上只有 WSL2 一条路。** 这不是风格偏好，是硬事实：Strata 自己的
-  `install.ps1` 在 Windows-on-ARM 上**直接拒装**（原话 *"this computer ($arch) is a Windows on ARM PC.
-  Strata needs an NVIDIA or AMD graphics card and has no engine for ARM processors"*），
-  v0.2.29 发布物里**没有任何 windows-arm64 资产**；官方 issue **#7395** 原话
-  *"Via WSL2, Strata already runs ARM-native on this machine"*（#4579 同主题，均 open）。
-  所以 `-Strata` 路线是 WSL2 内的 `linux-aarch64` 引擎，且**绝不静默回退**。
-  社区移植 `zackyangzeqi-spec/strata-n1x-Zackyzq`（v0.2.8-n1x.1）作者自述 "clean-machine
-  installation remain unverified"，签名也没有，不进默认路径。Prism x64 模拟跑 Strata 不推荐。
-- **微调只在 Linux 侧（WSL2）做。** 同样的原因：PyTorch 原生 win-arm64 CUDA 不可用
+- **默认底座 = Strata 原生 Windows x64。** Strata 的签名发布清单
+  （`latest.json`）里 `windows-x86_64` 是**一等平台**：`Strata-0.2.29-windows-x64-setup.exe`
+  （104,398,241 B，sha256 `ee51b93d…`），官方 INSTALL.md 原话
+  *"Windows: run Strata-0.2.29-windows-x64-setup.exe. It installs for your user and needs no
+  administrator rights."*。本机是 ARM64，x64 版经 Prism 模拟运行（**只翻译 CPU，GPU 代码原生执行**，
+  见端口指南 umacuda 页），**用户实机验证可正常部署 Qwen4**。
+  引擎侧同源证据：`strata-engine-0.1.73-windows-x86_64-cuda-cuda13.tar.gz`（513,439,435 B，
+  sha256 `565f9ef0…`，`min_driver` nvidia **580.65**）。
+  ⚠ 两条纪律：① **别跑社区/官方的 `install.ps1`** —— 它在 `arch -ne 'AMD64'` 处直接拒装
+  （原话 *"this computer ($arch) is a Windows on ARM PC …"*），本套件走**双击 setup.exe** 或 `-SilentInstaller`；
+  ② **别拿 launch 的退出码当就绪判据**，只认 `/health` 里的 `"loaded": true`。
+- **备胎 = llama.cpp 原生 CUDA-Arm64。** 这是 **NVIDIA 第一方配方唯一验证过的路径**
+  （local-ai-inference-recipes 里 35B-A3B 的命令、`min_vidmem_gb=34`、端口 9931；注意该仓库自带
+  "AI-assisted, verify yourself" 免责声明）。Strata 出问题、或你想知道 x64 模拟到底亏了多少吞吐，
+  就 `-Engine llama` 跑同一个 prompt 对照。两条路**互斥、绝不静默回退** —— 静默回退会让你以为自己在跑 Strata。
+- **为什么把 WSL2 整条路删了。** 决定性证据：签名清单 `platforms` 只有
+  `windows-x86_64` / `linux-x86_64` / `darwin-aarch64`，**全 feed 没有任何 `strata-engine-*linux-aarch64` 包**
+  （唯一的 aarch64 资产是 `strata-control-0.1.77-linux-aarch64.tar.gz`，Control 不是引擎）⇒ WSL2 里
+  装得上 Terminal 也起不了服务。官方 issue #7395 里 *"Via WSL2, Strata already runs ARM-native"* 指的
+  是 Terminal。既然原生 Windows 实测可行，留着一条**结构性跑不通**的路径只会坑人，故
+  `.sh` / `Makefile` / `00-prep-wsl.sh` / systemd unit 全部删除（详见 docs/UNVERIFIED.md C13）。
+- **微调只在另一台 Linux 机器上做（实验性）。** PyTorch 原生 win-arm64 CUDA 不可用
   （pytorch **#190448** open：CMake 硬编码 `lib/x64`；#208163/#206222 无 MSVC NEON ATen；
-  #206235 无 CPU 量化引擎；#154260 PyPI 无 win-arm64 轮子）。
+  #206235 无 CPU 量化引擎；#154260 PyPI 无 win-arm64 轮子）。`scripts/10-finetune.sh` /
+  `11-export-gguf.sh` 在任何 Linux 机器/容器上都能跑，产物 GGUF 拷回本机用 Strata 部署。
 - **下载绝不 `--all`**：UD-Q8_K_XL 整仓 62.3GB + engram 21.8GB，64GB 机器直接爆盘爆内存；
   `lib\Model.ps1` 精确 `--include` 分片并设 `HF_HUB_DISABLE_XET=1`。
-- **DSH（deepseek-ai/deepseek-harness）也只跑 WSL2**：`platforms.json` 只有
-  linux-x64/arm64、macos、win-x64，**没有 win-arm64**。安装时显式关掉默认开启的遥测与
-  session-log 上传插件（详见 docs/SOURCES.md DSH 节与 Dsh.ps1 注释）。
+- **DSH（deepseek-ai/deepseek-harness）走原生 Windows win-x64，标为实验性**：`platforms.json` 只有
+  linux-x64/arm64、macos、win-x64，**没有 win-arm64** ⇒ 在 ARM64 上跑 x64 模拟，且上游
+  `load_workspace_dependencies` 可能直接拒绝该负载；本机也没 node 可代跑验证。装法是
+  `npm i -g @deepseek-ai/dsh@0.2.3-alpha.4` + `$env:DSH_HOME`。**dsh 不是必需**：跑不起来就只用推理端点。
+  配置里显式关掉默认开启的遥测与 `session-log-deepseek` 上传插件（详见 docs/SOURCES.md DSH 节与 Dsh.ps1 注释）。
 
 ## 5. 为什么这些数字不是我拍的
 
@@ -177,34 +259,52 @@ Q8_0 21.76 / Q5_1 15.36 / IQ4_NL 11.52 GB。
   `conversion/qwen.py` 没有 Qwen4 类）、不承诺 Docker 路线（0.2.20-cuda13 镜像没有
   strata-q4-lite 引擎）；
 - 不承诺 64GB **桌面** SKU 存在（未核实）。
+- 不承诺 **x64 版 Strata 的吞吐代价**：官方只说 Prism 模拟"只翻译 CPU、GPU 代码原生执行"且存在开销，
+  **没有任何公开的 64GB + Strata-x64 tok/s**（UNVERIFIED A20）⇒ 想知道亏多少，用 `-Engine llama` 跑同一 prompt 自己比。
+- 不承诺 **48GB carve-out 可行**：不在 NVIDIA 验证预设里，且能不能设到 48 取决于 OEM 固件（UNVERIFIED C14）；
+  本套件只负责把真实 carve-out 读给你看，**不替你改固件**。
 
 ## 7. 目录结构
 
 ```
 qwen4-rtx-spark-deploy/
-├── install.ps1                  # Windows 主入口（stages: prep/engine/model/serve/dsh/all）
-├── install.sh                   # WSL2/Linux 镜像入口（Strata 或 llama.cpp）
+├── install.ps1                  # 唯一主入口（-Stage prep|engine|model|serve|dsh|all；-Engine strata|llama）
 ├── lib/
-│   ├── Hardware.ps1             # 硬件检测、显存预算、量化 ladder、微调可行性画像
-│   ├── Engine.ps1               # llama.cpp / Strata 安装与参数白名单、启动闸门
+│   ├── Hardware.ps1             # 硬件检测、显存预算（DXGI 权威）、量化 ladder、微调可行性画像
+│   ├── Engine.ps1               # Strata 原生 Windows / llama.cpp 安装与参数白名单、启动闸门
 │   ├── Model.ps1                # 精确下载（禁 --all）、engram 分片
 │   ├── Server.ps1               # llama.cpp 命令行生成（官方命令为基线）
 │   └── Dsh.ps1                  # DSH 配置生成（遥测/插件显式关闭）
 ├── scripts/
-│   ├── 00-prep-windows.ps1      # Windows 前置修复（页面文件/大页/防火墙/电源），需 -Apply
-│   ├── 00-prep-wsl.sh  01-install-strata.sh  02-download-model.sh  03-serve.sh
-│   ├── 04-install-dsh.sh  05-autotune.sh  06-bench.sh  07-healthcheck.sh   # WSL 侧
-│   ├── 06-bench.ps1  07-healthcheck.ps1  # Windows 侧（install.ps1 收尾横幅引用）
-│   └── 10-finetune.sh  11-export-gguf.sh # WSL 侧 QLoRA / GGUF 导出
+│   ├── 00-prep-windows.ps1      # Windows 前置：页面文件/电源+防休眠/锁定内存页/防火墙/驱动/磁盘/PS7/carveout
+│   ├── 06-bench.ps1             # 本机吞吐实测（-Rounds -MaxTokens -Prompt -Json）
+│   ├── 07-healthcheck.ps1       # 冒烟：/health 的 "loaded": true（-StrataPort 8080 -LlamaPort 9931）
+│   ├── 10-finetune.sh           # 实验性：QLoRA 训练（在另一台 Linux 机器/容器上跑）
+│   └── 11-export-gguf.sh        # 实验性：LoRA 合并 + GGUF 导出，产物拷回本机部署
 ├── config/profiles/             # 64gb-safe / 64gb-balanced / 64gb-max-ctx / 128gb-max 示例画像
+├── services/
+│   └── install-task.ps1         # 开机自启（计划任务）注册，-Engine strata|llama
 ├── tools/
 │   ├── selftest.ps1             # 硬件快照 + 档位矩阵 + DSH YAML 结构断言（不联网）
 │   ├── verify-args.ps1          # 命令行回归断言
 │   ├── test-profile.ps1         # profile 保存/导入往返 + 装不下必抛错
-│   └── fix-encoding.ps1         # 文档编码规整（UTF-8 无 BOM + LF），-Check 做 CI 门禁
-├── services/                    # Windows 服务/计划任务注册材料
-└── docs/                        # 本文档四件套 + 本 README
+│   └── fix-encoding.ps1         # 编码规整（.ps1 = UTF-8 BOM+CRLF；其余 UTF-8 无 BOM+LF），-Check 做门禁
+└── docs/                        # HARDWARE / SOURCES / TROUBLESHOOTING / UNVERIFIED 四件套
 ```
+
+原先的 `install.sh` / `Makefile` / `scripts/00-prep-wsl.sh`…`07-healthcheck.sh`（bash 版）/
+`services/qwen4-rtx-spark.service` 已随 WSL2 路线**整体删除**（理由见第 4 节与 UNVERIFIED C13）。
+老命令对照：
+
+| 老命令 | 现在 |
+|---|---|
+| `make prep` | `pwsh -File scripts\00-prep-windows.ps1 -Apply` |
+| `make install` | `pwsh -File install.ps1` |
+| `make serve` | `pwsh -File install.ps1 -Stage serve` |
+| `make autotune` | `pwsh -File tools\selftest.ps1`（+ `tools\verify-args.ps1` 看 ladder 矩阵） |
+| `make bench` | `pwsh -File scripts\06-bench.ps1` |
+| `make healthcheck` | `pwsh -File scripts\07-healthcheck.ps1` |
+| `make dsh` | `pwsh -File install.ps1 -Stage dsh` |
 
 ## 8. 自检（不联网、不装东西）
 

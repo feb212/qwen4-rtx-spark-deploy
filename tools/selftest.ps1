@@ -105,22 +105,9 @@ foreach ($f in Get-ChildItem -Path $exDir -Filter '*.example.json' -ErrorAction 
     }
 }
 
-# 双实现最常见的事故就是"改了一边忘了另一边"，所以逐行比对 Bash 与 PowerShell 的档位表。
-# 注意：找不到 bash 时它 SKIP，这里必须如实报 SKIP 而不是 OK。
-Write-Host "`n--- Bash/PowerShell 档位表一致性 ---" -ForegroundColor Cyan
-$pmOut = & (Join-Path $PSScriptRoot 'test-matrix-parity.ps1') 2>&1
-$pmRc = $LASTEXITCODE
-if ($pmRc -ne 0) {
-    Write-Host "  FAIL test-matrix-parity.ps1 退出码 $pmRc" -ForegroundColor Red
-    $fail.Add('test-matrix-parity.ps1 两侧档位表不一致')
-    $script:checks++
-} elseif (($pmOut | Out-String) -match 'QWS_SKIP') {
-    Write-Host '  SKIP 未找到 bash，本项未执行（设 QWS_BASH 可强制启用）' -ForegroundColor DarkYellow
-    $script:checks++
-} else {
-    Write-Host '  OK test-matrix-parity.ps1' -ForegroundColor Green
-    $script:checks++
-}
+# 说明：原先这里有一节"Bash/PowerShell 档位表一致性"，用来逐行比对 scripts/05-autotune.sh
+# 与 lib/Hardware.ps1。WSL2 路线剔除后 .sh 侧脚本已整体删除，档位表只剩一份实现，
+# 双实现漂移这个风险类别随之消失，故移除该项（不要再加回来，除非 .sh 侧重新出现）。
 
 if ($fail.Count) {
     $fail | ForEach-Object { Write-Host "  FAIL $_" -ForegroundColor Red }

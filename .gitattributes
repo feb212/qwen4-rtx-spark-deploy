@@ -1,8 +1,8 @@
 # 换行/编码策略
-# .sh 必须 LF：CRLF 会让 WSL2/Linux 报 bad interpreter ...^M
+# .sh 必须 LF：CRLF 会让 Linux 报 bad interpreter ...^M（实验性微调脚本 scripts/1[01]-*.sh 在另一台 Linux 机器上跑）
 # .ps1 用 UTF-8 with BOM + CRLF：Windows PowerShell 5.1 对无 BOM 的 UTF-8 按 ANSI 解码，中文会乱码并破坏引号配对
 # 不要在这里写 working-tree-encoding=UTF-8BOM —— 依赖本地 iconv 配置，多数 Windows 上 git add 直接失败。
-# 改为提交前运行 tools/fix-encoding.ps1（或 make check / pwsh tools/fix-encoding.ps1 -Check）。
+# 改为提交前运行 tools/fix-encoding.ps1（pwsh -File tools\fix-encoding.ps1 -Check 做门禁）。
 
 *.sh        text eol=lf
 *.bash      text eol=lf
