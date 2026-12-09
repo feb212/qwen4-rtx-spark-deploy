@@ -1,16 +1,20 @@
 ﻿<#
 .SYNOPSIS
-    Qwen4-35B-A3B on RTX Spark 64GB —— 一键安装（Windows on Arm 原生路径）
+    Qwen4-35B-A3B on RTX Spark 64GB —— PowerShell 命令行优先安装
 
 .DESCRIPTION
-    这是整套件在 Windows 侧的主入口。按顺序做四件事，任何一步失败都立即停下并说明原因：
+    这是整套件在 Windows 侧的主入口。可命令化的检查、校验下载、模型配置和服务部署都从这里执行：
       0) 前置检查（页面文件 / CUDA 13.4 / ARM64 / 电源 / 磁盘）
       1) 安装底座引擎（默认 = **Strata 原生 Windows x64**：官方一等平台 windows-x86_64，
          本机是 ARM64，经 x64 模拟安装运行，已实机验证可部署 Qwen4。
          -Engine llama 退回 NVIDIA 一手验证过的 llama.cpp CUDA-Arm64 备胎。
          两条路互斥，**绝不静默回退**）
       2) 下载 Qwen4-35B-A3B GGUF（量化档位由 lib/Hardware.ps1 按真实 carveout 推导）
-      3) 安装 DeepSeek Harness（dsh）并写好指向本地端点的 provider 配置
+      3) 生成 DeepSeek Harness（dsh）本地配置；**不会安装 DSH Desktop 或注册 dsh 命令**
+
+    需要人工完成的步骤：系统级前置修复需管理员权限并按提示重启；Strata 首次引擎下载/离线导入在
+    app 中完成；DSH Desktop 安装包需从官方文档站取得并交互式安装，再从应用菜单安装 dsh 命令。
+    Strata 的 -SilentInstaller 仅尝试 NSIS /S（Tauri/NSIS 格式与上游文档有依据，发布包本身未实测）。
 
     为什么只有 PowerShell：RTX Spark 官方只支持 Windows 11 on Arm64，NVIDIA 明确
     "Linux workloads require WSL2"，而 Strata 的签名发布物里**没有任何 aarch64 引擎**
@@ -20,8 +24,11 @@
     需要 PowerShell 7（pwsh）。社区 install.ps1 在 PowerShell 5.1 上有引号 bug。
 
 .EXAMPLE
-    pwsh -File install.ps1                      # 完整安装
-    pwsh -File install.ps1 -Stage serve         # 只跑到"能起服务"
+    pwsh -File install.ps1 -Stage engine        # 下载并校验 Strata setup，默认交互式当前用户安装
+    pwsh -File install.ps1 -Stage engine -SilentInstaller # 可选 NSIS /S；release 包级静默行为未验证
+    pwsh -File install.ps1 -Stage engine -PrefetchEngine  # 下载并校验引擎包，之后需在 Strata app 手动导入
+    pwsh -File install.ps1                      # 模型、服务与 DSH 配置的完整流程（不安装 DSH Desktop）
+    pwsh -File install.ps1 -Stage serve         # 跑到"能起服务"
     pwsh -File install.ps1 -DryRun              # 只打印将要做什么
     pwsh -File install.ps1 -GpuBudgetGb 34      # 手动指定 GPU 预算（DXGI 拿不到时用）
 #>
@@ -52,8 +59,8 @@ param(
     [string]$Engine = 'strata',
     # 旧写法兼容别名（等价 -Engine strata）。留着只为不砸老命令，新命令请用 -Engine。
     [switch]$Strata,
-    # Strata 细节：CLI 不在 PATH/候选目录里时用 -CliOverride 直接指；-SilentInstaller 走 NSIS /S
-    # （未实机验证）；-PrefetchEngine 预下并校验引擎包供 app 的 "I already have the file" 离线导入。
+    # Strata 细节：CLI 不在 PATH/候选目录里时用 -CliOverride 直接指；-SilentInstaller 尝试 NSIS /S
+    # （Tauri/NSIS 格式证据；发布包级未验证）；-PrefetchEngine 预下并校验引擎包供 app 手动离线导入。
     [string]$CliOverride = '',
     [switch]$SilentInstaller,
     [switch]$PrefetchEngine,
@@ -206,23 +213,27 @@ if ($Stage -eq 'serve') {
 }
 
 # =====================================================================
-Log "阶段 4/4：安装 DeepSeek Harness 并接入本地端点"
+Log "阶段 4/4：生成 DeepSeek Harness 本地配置并接入本地端点"
 # =====================================================================
 . (Join-Path $ROOT 'lib\Dsh.ps1')
-Install-QwsDsh -InstallRoot $InstallRoot -Port $Port -ModelRepo $ModelRepo -Quant $pro.Quant -DryRun:$DryRun
-Ok "DeepSeek Harness 已接入本地端点。"
+$dshHome = Install-QwsDsh -InstallRoot $InstallRoot -Port $Port -ModelRepo $ModelRepo -Quant $pro.Quant -DryRun:$DryRun
+Ok "DSH 本地配置已生成；Desktop 需单独安装并注册 dsh 命令。"
 
 # =====================================================================
 Write-Host ''
 Ok '全部完成。'
 Write-Host @"
 
+  命令行已完成  模型下载、服务部署、端点配置；本脚本不会安装 DSH Desktop
   推理端点     $servedUrl/v1        (OpenAI 兼容)
   DSH Web      dsh --profile web --no-open --port 3080
   DSH 单次任务 dsh --profile headless '你好'
-  DSH 本体     官方文档站下载 Windows 安装包双击安装（实机验证）：
+  DSH_HOME     `$env:DSH_HOME = '$dshHome'  （当前终端设置；自定义安装目录请用上方实际路径）
+  DSH 本体     仍需从官方文档站取得 Windows 包并交互式安装（无稳定直链；静默首次安装参数未确认）：
                https://deepseek-harness.github.io/deepseek-harness/
-               装完在应用菜单「管理 dsh 命令… → 安装」，开新终端才能敲到 dsh
+               再在应用菜单「管理 dsh 命令… → 安装」，开新终端才能敲到 dsh
+  Strata 引擎  首次需在 app 中下载（受限网络配置 HTTP(S)_PROXY/TUN）；离线可 -PrefetchEngine 后手动导入
+  权限边界     install.ps1 与 Strata setup 面向当前用户，不提权；只有 00-prep-windows.ps1 -Apply 需管理员
   健康检查     pwsh -File scripts\07-healthcheck.ps1
   基准测试     pwsh -File scripts\06-bench.ps1
   LoRA 微调    bash scripts/10-finetune.sh   (实验性：训练必须在 Linux 侧，产物 GGUF 拷回本机用 Strata 部署)

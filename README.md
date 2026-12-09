@@ -20,28 +20,55 @@ LoRA 微调脚本是**实验性**功能：训练只能在另一台 Linux 机器/
 
 ---
 
-## TL;DR — 30 秒上手
+## TL;DR — 命令行优先
 
 ```powershell
-# 0) 以管理员身份运行 PowerShell 7（pwsh，不是 powershell.exe；5.1 会因引号 bug 失败，见 TROUBLESHOOTING 2.4）
-pwsh -File scripts\00-prep-windows.ps1 -Apply   # 页面文件≥128GiB、大页、防火墙、电源（含防休眠）、carveout 读数
-# 重启一次（页面文件要重启才生效；大页授权则要注销/重登，见 TROUBLESHOOTING 2.2）
-pwsh -File install.ps1                           # 默认 Strata 底座：检测硬件 → 选量化 → 下载 → 起服务 → 装 DSH
+# 0) PowerShell 7；先做只读检查（普通用户即可）
+pwsh -File scripts\00-prep-windows.ps1
+
+# 1) 仅首次需要：修改页面文件、电源和防火墙（必须在管理员终端运行）
+pwsh -File scripts\00-prep-windows.ps1 -Apply
+# 页面文件变更需要重启；大页权限变更需要注销并重新登录
+
+# 2) 常规用户终端：下载并校验 Strata 官方安装包，再安装到当前用户
+# 若网络需要代理，先按自己的 HTTP 代理端口设置；不需要代理就跳过
+$env:HTTPS_PROXY = 'http://127.0.0.1:7890'
+$env:HTTP_PROXY  = 'http://127.0.0.1:7890'
+pwsh -File install.ps1 -Stage engine
+
+# 可选：尝试 NSIS /S 静默安装；通用 NSIS/Tauri 证据支持该格式开关，
+# 但尚未对 Strata 发布包执行安装验证。默认交互式路线证据更强。
+pwsh -File install.ps1 -Stage engine -SilentInstaller
 ```
 
-跑完后（收尾横幅同样会打印）：
+首次使用 Strata 仍需打开应用并下载引擎。受限网络先设置当前 PowerShell 会话的 HTTP 代理；
+离线时可让脚本下载并校验引擎包，再在 Strata 中选择 **I already have the file** 导入。完成后运行：
 
 ```powershell
-# Strata 底座默认端点 http://127.0.0.1:8080/v1 ；备胎 llama-server 是 http://127.0.0.1:9931/v1
-# dsh 本体：官方文档站下载 Windows 安装包 → 双击安装 → 应用菜单「管理 dsh 命令… → 安装」→ 开新终端
-#（2026-12-09 实机验证的正是这条路；Desktop 自带运行时，不需要 npm/node。npm 只是备胎）
+# 在可访问 Strata 下载源的 PowerShell 会话中预取并校验引擎 tar；随后仍需在 Strata app 里手动导入
+pwsh -File install.ps1 -Stage engine -PrefetchEngine
+
+# 引擎就绪后：命令化下载模型、部署服务、生成 DSH 配置
+pwsh -File install.ps1 -Stage all
+pwsh -File scripts\07-healthcheck.ps1
+pwsh -File scripts\06-bench.ps1
+```
+
+DSH Desktop 仍有一个人工安装环节：从[官方文档站](https://deepseek-harness.github.io/deepseek-harness/)进入下载 Windows 安装包；
+Release 没有稳定直链，且官方没有确认静默首次安装参数，所以不要给它猜 `/S`。安装后在应用菜单
+「管理 dsh 命令… → 安装」注册当前用户的 `dsh` 命令，再开新终端：
+
+```powershell
+# 默认安装目录；若 `install.ps1` 使用了自定义 `-InstallRoot`，改用它输出的 DSH_HOME 路径
+$env:DSH_HOME = Join-Path $env:LOCALAPPDATA 'qwen4-rtx-spark\dsh-home'
 dsh --profile web --no-open --port 3080  # 浏览器界面（原生 win-x64，ARM64 上跑 x64 模拟）
 dsh --profile headless '你好'             # 命令行
-pwsh -File scripts\07-healthcheck.ps1    # 冒烟（同时看 Strata 8080 与 llama 9931）
-pwsh -File scripts\06-bench.ps1          # 本机实测吞吐（本套件唯一的"性能承诺"就是让你自己量）
 ```
 
-换底座（两条路互斥，**绝不静默回退**）：
+上面 `-Stage all` 会写入 DSH 配置，**不会安装 DSH Desktop，也不会替它注册 `dsh` 到 PATH**。
+系统准备命令需要管理员权限；`install.ps1` 与 Strata 当前用户安装不提权，也不会修改系统级权限。
+
+换底座（两条路互斥，**绝不自动回退**）：
 
 ```powershell
 pwsh -File install.ps1 -Engine strata    # 默认：Strata 原生 Windows x64（官方一等平台 windows-x86_64）
@@ -242,7 +269,12 @@ Q8_0 21.76 / Q5_1 15.36 / IQ4_NL 11.52 GB。
   引擎侧同源证据：`strata-engine-0.1.73-windows-x86_64-cuda-cuda13.tar.gz`（513,439,435 B，
   sha256 `565f9ef0…`，`min_driver` nvidia **580.65**）。
   ⚠ 两条纪律：① **别跑社区/官方的 `install.ps1`** —— 它在 `arch -ne 'AMD64'` 处直接拒装
-  （原话 *"this computer ($arch) is a Windows on ARM PC …"*），本套件走**双击 setup.exe** 或 `-SilentInstaller`；
+  （原话 *"this computer ($arch) is a Windows on ARM PC …"*）。本套件用
+  `pwsh -File install.ps1 -Stage engine` 下载并校验官方 setup；默认显示交互式安装器。
+  `-SilentInstaller` 传 NSIS `/S`：官方构建配置确认是 NSIS/current-user，NSIS 文档定义了 `/S`，
+  但**没有对该 Strata 发布包做静默安装实测**，因此它只是可选尝试，不是已验证的无人值守承诺；
+  安装失败或 CLI 未找到时去掉该开关重试交互式。无论是否静默，安装都是当前用户权限，不会提权。
+  Strata 首次引擎仍需在 app 中下载，或在脚本 `-PrefetchEngine` 后手动导入；
   ② **别拿 launch 的退出码当就绪判据**，只认 `/health` 里的 `"loaded": true`。
 - **备胎 = llama.cpp 原生 CUDA-Arm64。** 这是 **NVIDIA 第一方配方唯一验证过的路径**
   （local-ai-inference-recipes 里 35B-A3B 的命令、`min_vidmem_gb=34`、端口 9931；注意该仓库自带
@@ -260,13 +292,15 @@ Q8_0 21.76 / Q5_1 15.36 / IQ4_NL 11.52 GB。
   `11-export-gguf.sh` 在任何 Linux 机器/容器上都能跑，产物 GGUF 拷回本机用 Strata 部署。
 - **下载绝不 `--all`**：UD-Q8_K_XL 整仓 62.3GB + engram 21.8GB，64GB 机器直接爆盘爆内存；
   `lib\Model.ps1` 精确 `--include` 分片并设 `HF_HUB_DISABLE_XET=1`。
-- **DSH（deepseek-harness）走官方 Desktop 安装包，2026-12-09 实机可用**：`platforms.json` 只有
+- **DSH（deepseek-harness）Desktop 在 Windows 上需单独安装，2026-12-09 实机可用**：`platforms.json` 只有
   linux-x64/arm64、macos、win-x64，**没有 win-arm64** ⇒ 在 ARM64 上仍是 x64 模拟，但**实测装得上、跑得通**。
-  实机验证的装法是：官方文档站下载 Windows 安装包 → **双击安装** → 应用菜单「**管理 dsh 命令… → 安装**」
-  把 `dsh` 注册进当前用户 PATH → **开新终端** `dsh --version`。Desktop **自带运行时**，
+  `install.ps1` 负责生成配置，不会下载或安装 Desktop。实机验证的装法是：从官方文档站进入下载页取得 Windows 安装包
+  → **交互式安装** → 应用菜单「**管理 dsh 命令… → 安装**」把 `dsh` 注册进当前用户 PATH
+  → **开新终端** `dsh --version`。官方未确认静默首次安装参数；GitHub Release 不带安装包资产，
+  对象存储 URL 会变化，所以不伪造下载链接。
+  Desktop **自带运行时**，
   **不需要 npm / node**；`npm i -g @deepseek-ai/dsh@0.2.3-alpha.4` 只是没装 Desktop 时的**备胎**（需 node 24/26+，未实机验证）。
-  官方 `dsh-v*` 的 GitHub Release **不带 assets**（实测 `assets: 0`），安装包走带随机前缀的对象存储 ⇒
-  本套件**不写死下载 URL**，只给文档站入口（A23）。**dsh 不是必需**：跑不起来就只用推理端点。
+  **dsh 不是必需**：跑不起来就只用推理端点。
   配置里显式关掉默认开启的遥测与 `session-log-deepseek` 上传插件（详见 docs/SOURCES.md DSH 节与 Dsh.ps1 注释）。
 
 ## 5. 为什么这些数字不是我拍的

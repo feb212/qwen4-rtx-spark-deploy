@@ -119,9 +119,14 @@
 
 ### 3.9 官方那条 `install.ps1` 在 Spark 上直接报"不支持的架构"
 - **原因**：上游社区安装脚本 L103–106 有架构闸门，非 AMD64 一律拒绝（这是它的**设计**，不是坏了）。
-- **修法**：别用那个脚本。直接双击 `Strata-0.2.29-windows-x64-setup.exe`（官方 INSTALL.md：装在
-  当前用户下、不需要管理员权限），ARM64 上靠 x64 模拟运行。`pwsh -File install.ps1 -Stage engine`
-  会引导你，并在检测不到 CLI 时给出下一步。⚠ setup.exe 是否自动下载引擎、CLI 的绝对路径，都还要现场核对。
+- **修法**：不要用上游社区脚本。用本仓库的 PowerShell 入口下载并校验 Strata 官方 setup：
+  `pwsh -File install.ps1 -Stage engine`。默认进入已实机验证的交互式当前用户安装，不需要管理员权限。
+  `-SilentInstaller` 会传 NSIS `/S`：Strata v0.2.29 官方 Tauri 配置/模板确认它是 NSIS/currentUser，
+  且 NSIS 官方文档定义 `/S` 为静默安装；但这只是格式/构建源码证据，**没有对发布 setup.exe 实际执行过安装**。
+  可先 `pwsh -File install.ps1 -Stage engine -SilentInstaller -DryRun` 看计划；需要运行时静默行为时自行选择，
+  出问题去掉 `-SilentInstaller` 走 GUI。静默不会提权，也不会绕过组织策略。
+  安装器不含推理引擎：首次下载需打开 Strata app；离线可用 `-PrefetchEngine` 校验 tar，再由 app 手动导入。
+  完成后再运行 `pwsh -File install.ps1 -Stage all` 下载模型并部署服务。
 
 ### 3.10 Strata 是 x64 版，会不会慢得没法用？
 - **原因**：x64 二进制在 ARM64 上由 Prism 翻译，**只有 CPU 指令走模拟，GPU 代码原生执行**
@@ -218,14 +223,21 @@
   remote-config），并用 `dsh --dump-config` 复核。注意**遥测不走代理**（直连），所以在断外网的机器上
   它只会一直失败；想彻底关掉就 `DSH_TELEMETRY_MODE=DISABLED`（套件已写进 `$DSH_HOME\.env`）。
 
-### 7.4 双击装完 Desktop，终端里却 `dsh` 不是内部或外部命令
-- **原因**：Desktop 是 Electron 壳，**装完不等于把 `dsh` 命令注册进 PATH**；注册动作在应用菜单里。
+### 7.4 安装 Desktop 后终端里 `dsh` 不是内部或外部命令
+- **原因**：Desktop 是 Electron 壳，**安装应用不等于把 `dsh` 命令注册进 PATH**；注册动作在应用菜单里。
 - **修法**（2026-12-09 实机验证的顺序）：
-  1. 打开 Desktop → 应用菜单「**管理 dsh 命令… → 安装**」（在「检查更新…」下方；同处还有「修复」）；
-  2. **关掉终端、重开一个新终端**（PATH 是注册进当前用户环境的，旧终端读不到）；
-  3. `dsh --version` 有输出即成功；然后 `dsh --profile web --no-open --port 3080`。
+  1. 从官方文档站进入下载页取得 Windows 安装包并交互式安装：
+     `https://deepseek-harness.github.io/deepseek-harness/`。GitHub Release 不提供安装包 assets，
+     对象存储 URL 不固定；本仓库不编造下载直链。
+  2. 打开 Desktop → 应用菜单「**管理 dsh 命令… → 安装**」（在「检查更新…」下方；同处还有「修复」）；
+  3. **关掉终端、重开一个新终端**（PATH 注册在当前用户环境，旧终端读不到）；
+  4. `dsh --version` 有输出即成功；然后 `dsh --profile web --no-open --port 3080`。
   官方原话：*"命令复用 Desktop 已安装的运行时和普通 dsh CLI，**Desktop 应用关闭后也可以使用**"* ⇒
   **不需要装 node/npm**。Windows 是把命令注册到**当前用户 PATH**，所以换用户登录会敲不到。
+  运行本仓库生成的配置时，还要把 `DSH_HOME` 指向脚本输出的配置目录；默认安装根目录可用：
+  `$env:DSH_HOME = Join-Path $env:LOCALAPPDATA 'qwen4-rtx-spark\dsh-home'`。
+  本仓库的 `install.ps1` 只生成 DSH 配置，不安装 Desktop；官方资料提到静默更新，但**没有确认首次安装的静默参数**，
+  因此不要猜 `/S`，也不要把 DSH Desktop 当成无人值守步骤。安装面向当前用户，不会自动提权。
 - **仍找不到**：检查 `%APPDATA%\@deepseek-ai\dsh-desktop` 是否存在，并在「管理 dsh 命令…」里点「修复」；
   解压类失败看 `%LOCALAPPDATA%\@deepseek-aidsh-desktop-updater\installer-logs\extract-failure-*.log`。
 - **备胎**（没装 Desktop 时才用，需 node `^24.22.3 || >=26.13.1`，**未实机验证**）：
