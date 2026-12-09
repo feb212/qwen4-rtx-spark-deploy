@@ -396,9 +396,10 @@ function Install-QwsStrataWindows {
         （用户原话"需要魔法网络"）⇒ 网络受限时用 -PrefetchEngine 离线代下，或先配好 HTTP(S)_PROXY
         / TUN 模式再点 Download。
     .PARAMETER Silent
-        传 NSIS 的 /S 静默安装。NSIS 标准开关（tauri.conf.json 里 bundle.targets 含 nsis、
-        installMode=currentUser），但**本套件没有实机跑过这条** ⇒ UNVERIFIED。
-        默认交互式，正是用户实机验证过的那条路。
+        传 NSIS 的 /S 静默安装。Strata v0.2.29 的官方 Tauri 配置和安装器模板确认使用
+        NSIS/currentUser，NSIS 官方文档定义 /S 为静默安装；但**未对该 release 安装包实际执行安装**，
+        仅有格式/构建源码证据（UNVERIFIED A17）。默认交互式，正是用户实机验证过的那条路。
+        静默只影响当前用户安装器 UI，不会提权或绕过系统策略；失败时去掉 -Silent 重试。
     .PARAMETER PrefetchEngine
         顺带把通用 strata 引擎包（GGUF 用的那个）下好并校验 sha256，供 app 离线导入。
     #>
@@ -430,7 +431,7 @@ function Install-QwsStrataWindows {
     if ($DryRun) {
         Write-Host "[DRY] 下载 $($ec.StrataSetupUrl)" -ForegroundColor DarkGray
         Write-Host "[DRY]   -> $setup（验 sha256 $($ec.StrataSetupSha256) 前 12 位 + 大小 $($ec.StrataSetupSize) B）" -ForegroundColor DarkGray
-        Write-Host "[DRY] 启动安装器$(if ($Silent) { ' /S（静默，UNVERIFIED）' } else { '（交互式：用户实机验证过的路线）' })" -ForegroundColor DarkGray
+        Write-Host "[DRY] 启动安装器$(if ($Silent) { ' /S（NSIS 格式/源码有依据；release 包级未验证）' } else { '（交互式：用户实机验证过的路线）' })" -ForegroundColor DarkGray
         Write-Host "[DRY] 装完从注册表 PATH + 候选目录里找 strata CLI；引擎由 Strata 首启自下载" -ForegroundColor DarkGray
         return @{ Cli = ''; Installed = $false; EngineCache = '' }
     }
@@ -448,17 +449,22 @@ function Install-QwsStrataWindows {
     }
     Ok "安装器校验通过：$setup"
 
-    Warn '接下来弹出 Strata 安装窗口：一路下一步即可（装进当前用户目录，不需要管理员）。'
+    if ($Silent) {
+        Warn '即将尝试 Strata NSIS /S 静默安装（当前用户；未执行管理员提权，也未对该 release 包实测此开关）。'
+    } else {
+        Warn '接下来弹出 Strata 安装窗口：一路下一步即可（装进当前用户目录，不需要管理员）。'
+    }
     Warn '安装器里**不含引擎**。装完首次启动时，Strata 会显示适配本机显卡的引擎和大小，点 Download 即可；'
     Warn ("离线场景：用 app 里的 `"I already have the file`" 指向 {0}" -f (Join-Path $dl $ec.StrataEngineAsset))
     $pr = $null
     if ($Silent) {
-        Warn '正在用 /S 静默安装 —— 这条本套件未实机验证（UNVERIFIED）。失败就去掉 -Silent 走交互式。'
         $pr = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru
     } else {
         $pr = Start-Process -FilePath $setup -Wait -PassThru
     }
-    if ($pr.ExitCode -ne 0) { Warn "安装器退出码 $($pr.ExitCode)（NSIS 0 才算成功；非 0 先看上面的窗口）。" }
+    if ($pr.ExitCode -ne 0) {
+        Warn "安装器退出码 $($pr.ExitCode)。若刚才用了 -SilentInstaller，请去掉该开关重试交互式安装；不要仅凭退出码判断安装成功。"
+    }
 
     $cli = Get-QwsStrataCli -InstallRoot $InstallRoot
     if (-not $cli) {
