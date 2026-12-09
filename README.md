@@ -33,7 +33,9 @@ pwsh -File install.ps1                           # 默认 Strata 底座：检测
 
 ```powershell
 # Strata 底座默认端点 http://127.0.0.1:8080/v1 ；备胎 llama-server 是 http://127.0.0.1:9931/v1
-dsh --profile web --no-open --port 3080  # 浏览器界面（实验性：上游无 win-arm64，跑的是 x64 模拟）
+# dsh 本体：官方文档站下载 Windows 安装包 → 双击安装 → 应用菜单「管理 dsh 命令… → 安装」→ 开新终端
+#（2026-12-09 实机验证的正是这条路；Desktop 自带运行时，不需要 npm/node。npm 只是备胎）
+dsh --profile web --no-open --port 3080  # 浏览器界面（原生 win-x64，ARM64 上跑 x64 模拟）
 dsh --profile headless '你好'             # 命令行
 pwsh -File scripts\07-healthcheck.ps1    # 冒烟（同时看 Strata 8080 与 llama 9931）
 pwsh -File scripts\06-bench.ps1          # 本机实测吞吐（本套件唯一的"性能承诺"就是让你自己量）
@@ -53,9 +55,9 @@ pwsh -File install.ps1 -Stage serve      # 分阶段跑：prep | engine | model 
 
 ---
 
-## Tips — 先做这两件事，成功率差别很大
+## Tips — 先做这三件事，成功率差别很大
 
-两条都是 NVIDIA 一手文档口径（出处见下表链接），不是玄学。
+前两条是 NVIDIA 一手文档口径，第三条是 2026-12-09 实机踩出来的（出处见下表链接），都不是玄学。
 
 ### Tip 1 · Windows 电源管理：把睡眠/休眠彻底关掉
 
@@ -108,6 +110,35 @@ capacity."*）**派生**估算（不是官方对照表）：
 操作纪律：**改前先记下原值**（截图固件菜单 + 存一份 DXGI 读数），改完重跑
 `pwsh -File scripts\00-prep-windows.ps1` 确认 DXGI 的 `DedicatedVideoMemory` **真的变了**才算数
 （`nvidia-smi` 变了不算），再用 `scripts\06-bench.ps1` 和 36GB 档对比；变慢就调回 36。
+
+### Tip 3 · 网络：引擎和权重下载**要代理**（实机踩坑）
+
+2026-12-09 实机结论：Strata 双击装完、模型/引擎是**按 app 自己的提示下载**的，而这一步
+**"需要魔法网络"**——代理不通就卡在下载，看起来像"装不上"。
+
+⚠️ 一个反直觉的点（DSH 官方 `network-proxy.zh.md` 原话）：**"根本不存在一个所有软件都遵循的
+'系统代理'"**。Clash/v2rayN 的"系统代理"开关**只写 Windows 那套设置**，而**命令行工具永远看不到它**
+（原话 *"Clash、v2rayN 这类客户端的"系统代理"开关只写第一套，命令行工具永远看不到它"*）。三套机制：
+
+| 机制 | 谁读它 | 怎么配 |
+|---|---|---|
+| Windows「设置 → 网络和 Internet → 代理」 | 只有读 WinHTTP/WinINet 的程序（少数） | 客户端"系统代理"开关 |
+| **`HTTP_PROXY` / `HTTPS_PROXY` 环境变量** | `curl`、`pip`、`npm`、HF 下载、**DSH**、多数安装脚本 | **`$env:HTTP_PROXY='http://127.0.0.1:7890'`（推荐）** |
+| **TUN / 虚拟网卡模式** | 所有程序，包括不读代理变量的 | 客户端开 TUN（最省事，但要管理员） |
+
+纪律（全部来自官方文档，别自己发明）：
+
+1. **不要用 `socks5://`**。DSH **不支持 SOCKS**——`socks5://` 会在启动时报告并跳过，整个 scheme 的 URL
+   **被当直连**。请用你代理客户端的 **HTTP 端口**（Clash 默认 `http://127.0.0.1:7890`）。
+2. `NO_PROXY` 支持裸域名和 `*.example.com`，**不支持 CIDR**（写 `10.0.0.0/8` 不生效）。loopback 不必列
+   ——*"不需要列出 `localhost` 或 `127.0.0.1`。DSH 始终绕过 loopback"*；本套件仍写上是给 curl/git 兜底。
+3. 也可以把变量放 **`$DSH_HOME\.env`**（默认 `~\.dsh\.env`）而不是全局环境，避免污染别的程序；
+   **导出的环境变量优先于 `.env`**。
+4. **代理 URL 里的密码会到达每一条子命令** ⇒ 别用带凭据的企业代理，用本地无凭据入口。
+5. DSH 的**遥测不走代理**（直连 OTLP 收集器）⇒ 不想上报就 `DSH_TELEMETRY_MODE=DISABLED`（本套件已写死）。
+6. 断网/离线机兜底：`pwsh -File install.ps1 -Stage engine -PrefetchEngine` 由套件代下引擎 tar 并**校验 sha256**
+   到 `downloads\`，再在 Strata app 里点 **"I already have the file"** 指过去。
+7. 自检（官方给的方法，30 秒）：`dsh --profile headless "fetch https://example.com and tell me the page title"`。
 
 ---
 
@@ -229,10 +260,13 @@ Q8_0 21.76 / Q5_1 15.36 / IQ4_NL 11.52 GB。
   `11-export-gguf.sh` 在任何 Linux 机器/容器上都能跑，产物 GGUF 拷回本机用 Strata 部署。
 - **下载绝不 `--all`**：UD-Q8_K_XL 整仓 62.3GB + engram 21.8GB，64GB 机器直接爆盘爆内存；
   `lib\Model.ps1` 精确 `--include` 分片并设 `HF_HUB_DISABLE_XET=1`。
-- **DSH（deepseek-ai/deepseek-harness）走原生 Windows win-x64，标为实验性**：`platforms.json` 只有
-  linux-x64/arm64、macos、win-x64，**没有 win-arm64** ⇒ 在 ARM64 上跑 x64 模拟，且上游
-  `load_workspace_dependencies` 可能直接拒绝该负载；本机也没 node 可代跑验证。装法是
-  `npm i -g @deepseek-ai/dsh@0.2.3-alpha.4` + `$env:DSH_HOME`。**dsh 不是必需**：跑不起来就只用推理端点。
+- **DSH（deepseek-harness）走官方 Desktop 安装包，2026-12-09 实机可用**：`platforms.json` 只有
+  linux-x64/arm64、macos、win-x64，**没有 win-arm64** ⇒ 在 ARM64 上仍是 x64 模拟，但**实测装得上、跑得通**。
+  实机验证的装法是：官方文档站下载 Windows 安装包 → **双击安装** → 应用菜单「**管理 dsh 命令… → 安装**」
+  把 `dsh` 注册进当前用户 PATH → **开新终端** `dsh --version`。Desktop **自带运行时**，
+  **不需要 npm / node**；`npm i -g @deepseek-ai/dsh@0.2.3-alpha.4` 只是没装 Desktop 时的**备胎**（需 node 24/26+，未实机验证）。
+  官方 `dsh-v*` 的 GitHub Release **不带 assets**（实测 `assets: 0`），安装包走带随机前缀的对象存储 ⇒
+  本套件**不写死下载 URL**，只给文档站入口（A23）。**dsh 不是必需**：跑不起来就只用推理端点。
   配置里显式关掉默认开启的遥测与 `session-log-deepseek` 上传插件（详见 docs/SOURCES.md DSH 节与 Dsh.ps1 注释）。
 
 ## 5. 为什么这些数字不是我拍的
@@ -248,6 +282,10 @@ Q8_0 21.76 / Q5_1 15.36 / IQ4_NL 11.52 GB。
    **Qwen3.6-35B-A3B**（不是 Qwen4）在 **128GB** N1X 上、峰值 78GB 的 2026-10-27 记录；
    unsloth 的 **62.8→81.3 tok/s**（MTP）是 **RTX Spark 128GB**。两者都不是本机期望值，本套件
    不把它们印在任何"你将获得"的语境里。
+3. **实机观测**只允许以"单次、方法未记录"的身份出现：2026-12-09 用户在同一台 64GB 机器上回报
+   **UD-Q4_K_XL、256K 上下文、约 100 tok/s**（模型跑通、`/health` 就绪）。这是本仓库里唯一的 64GB Qwen4
+   数字，但它**没有固定 prompt、没有预热、没记 MTP/采样开关**，所以只能当"能跑到什么量级"的参考，
+   **不是承诺**，同样不进任何"你将获得"的语境；要数字就自己跑 `scripts\06-bench.ps1`（同 prompt 同轮数才可比）。
 
 ## 6. 本套件明确**不**承诺的东西（摘要，全文见 UNVERIFIED C）
 
@@ -263,6 +301,8 @@ Q8_0 21.76 / Q5_1 15.36 / IQ4_NL 11.52 GB。
   **没有任何公开的 64GB + Strata-x64 tok/s**（UNVERIFIED A20）⇒ 想知道亏多少，用 `-Engine llama` 跑同一 prompt 自己比。
 - 不承诺 **48GB carve-out 可行**：不在 NVIDIA 验证预设里，且能不能设到 48 取决于 OEM 固件（UNVERIFIED C14）；
   本套件只负责把真实 carve-out 读给你看，**不替你改固件**。
+- 不承诺那个**实机回报的 ~100 tok/s**（UD-Q4_K_XL / 256K）：它是**单次观测、测量方法未记录**（UNVERIFIED A20），
+  换 prompt、换 ctx、开关 MTP 就完全不同；它的价值只在于证明"这个档位在这台机器上跑得起来"。
 
 ## 7. 目录结构
 

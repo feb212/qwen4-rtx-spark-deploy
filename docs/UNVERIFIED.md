@@ -25,12 +25,13 @@
 | A14 | `STRATA_PIPED_CONCURRENT=1`（9-33→29-47 tok/s） | 数据来自别的机器/别的模型，不进默认配置 | 同上，自行 A/B 并记录 |
 | A15 | 上游 PR #17827（packing）的仓库归属 | 存档只记了编号没记仓库；因此 `packing False` 保险起见 | `gh search prs 17827` 在 unsloth/axolotl 两仓库确认 |
 | A16 | 固件 carve-out 在 64GB 机器上的默认值 | 128GB 机实测 ~62.5GB；64GB 无公布值，套件靠 DXGI 实读 | `(Get-CimInstance Win32_VideoController).AdapterRAM` 粗略 + 以 DXGI DedicatedVideoMemory 为准（selftest 打印） |
-| A17 | `Strata-0.2.29-windows-x64-setup.exe /S` 静默安装 | 官方只说"双击运行、装在当前用户下、无需管理员"，Tauri NSIS 惯例支持 `/S`，但**官方文档没写**；套件因此不依赖它，只检测已安装的 CLI | 手动跑一次带 `/S` 的安装，看是否无人值守完成并能找到 `strata.exe` |
-| A18 | setup.exe 装完后 `strata.exe` 的**绝对路径/文件名** | 套件按 `%LOCALAPPDATA%\Programs\Strata` 等候选探测（`Get-QwsStrataCli`），未实机确认 | `Get-Command strata`；没有就用 `install.ps1 -Stage engine -CliOverride 'C:\...\strata.exe'` 并回报真实路径 |
-| A19 | setup.exe **是否自动下载引擎**（`strata-engine-...-windows-x86_64-cuda-cuda13`） | 官方 feed 里引擎是独立 tar.gz（513,439,435 B / sha `565f9ef0…`），但安装器是否会自己拉、拉到哪，未实测 | 装完跑 `strata launch --family qwen4-35b-a3b --model UD-Q4_K_XL --plan --output json`，看是否需要额外下载引擎 |
-| A20 | x64 版在 ARM64 上的**吞吐代价** | 端口指南只说 x64 模拟有开销、GPU 代码原生执行，**没给数字**；社区也无 64GB + Strata-x64 的公开 tok/s | `pwsh -File scripts\06-bench.ps1` 测自己的数；再用 llama.cpp（原生 arm64）备胎跑同 prompt 对照，回报差值 |
-| A21 | DSH 在原生 Windows（win-x64 Node + Prism）上能否跑起来 | `platforms.json` 无 win-arm64；官方安装脚本走 pnpm；**未实机验证**，套件把它标为实验性 | 本机 `npm i -g @deepseek-ai/dsh@0.2.3-alpha.4` 后 `dsh --profile web`；失败就把报错贴 issue（`load_workspace_dependencies` 那类坑优先） |
+| A17 | `Strata-0.2.29-windows-x64-setup.exe /S` 静默安装 | 官方只说"双击运行、装在当前用户下、无需管理员"，Tauri NSIS 惯例支持 `/S`，但**官方文档没写**；套件因此不依赖它，只检测已安装的 CLI。**2026-12-09 实机确认的是双击 GUI 那条**（用户没试 `/S`）⇒ 交互式安装 = 已验证，`/S` = 仍未验证 | 手动跑一次带 `/S` 的安装，看是否无人值守完成并能找到 `strata.exe` |
+| A18 | setup.exe 装完后 `strata.exe` 的**绝对路径/文件名** | 套件按 `%LOCALAPPDATA%\Programs\Strata` 等候选探测（`Get-QwsStrataCli`），未实机确认（2026-12-09 实机装成功但**没回报路径**，探测逻辑仍未被证实命中） | `Get-Command strata`；没有就用 `install.ps1 -Stage engine -CliOverride 'C:\...\strata.exe'` 并回报真实路径 |
+| A19 | setup.exe **是否自动下载引擎**（`strata-engine-...-windows-x86_64-cuda-cuda13`） | **已实机验证（2026-12-09）**：装完后**由 Strata app 提示下载**引擎即可跑通，用户原话"**需要魔法网络**"⇒ 下载走官方 CDN，网络受限环境必须挂代理（HTTP(S)_PROXY 或 TUN），否则卡在这一步 | 断代理复现一次失败，再用 `-PrefetchEngine` 离线代下 + app 的 "I already have the file" 走通 |
+| A20 | x64 版在 ARM64 上的**吞吐代价** | 端口指南只说 x64 模拟有开销、GPU 代码原生执行，**官方没给数字**。目前唯一知道的 64GB + Strata-x64 数据是 **2026-12-09 用户实机单次回报：UD-Q4_K_XL / 256K ctx / 约 100 tok/s**——**单次观测、未记录 prompt 与预热方法、未上 MTP**，只能当"能跑到什么量级"的参考，不能当承诺，也不能与其他机器的数字混用 | `pwsh -File scripts\06-bench.ps1` 测自己的数（固定 prompt/rounds，才可与那 100 对照）；再用 llama.cpp（原生 arm64）备胎跑同 prompt 对照，回报差值 |
+| A21 | DSH 在原生 Windows（win-x64 + Prism）上能否跑起来 | **已实机验证（2026-12-09）：可以**。走的是**官方 Desktop 安装包双击安装**这条路，**不是** npm；Desktop 自带运行时，应用菜单「管理 dsh 命令… → 安装」把 `dsh` 注册进当前用户 PATH。npm 备胎路线（需 node/pnpm）**仍未实机验证** | Desktop 路线：装完开**新终端** `dsh --version`，再 `dsh --profile web --no-open --port 3080`；npm 路线才需要 `npm i -g @deepseek-ai/dsh@0.2.3-alpha.4`。失败就把报错贴 issue（`load_workspace_dependencies` 那类坑优先） |
 | A22 | 48GB carve-out 下的实际表现 | 官方验证预设不含 48；共享段/CPU-only 的 8GB/8GB 是按官方公式**推导**的 | 改完固件后跑 `pwsh -File scripts\00-prep-windows.ps1` 复核 DXGI 读数，再用 `scripts\06-bench.ps1` 对比 36GB 档；变慢就调回 |
+| A23 | **DSH Desktop Windows 安装包的确切下载地址与文件名** | 官方 `dsh-v*` 的 **GitHub Release 不带任何 assets**（实测 `assets: 0`），下载走带随机前缀的对象存储 ⇒ URL 不稳定，本套件**不写死** URL，只给文档站入口。文件名按打包文档推为 `deepseek-harness-<版本>-win-x64.exe`（未签名版带 `-unsigned`），**签名发布版的真实文件名未实机核对** | 把你浏览器实际下载到的文件名与域名贴回来，补进 README/SOURCES；顺手核对 sha256 是否有官方公布 |
 
 ## B. 有已知缺陷 / 上游未修（套件已绕开，升级前重读本节）
 

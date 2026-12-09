@@ -218,8 +218,11 @@ Ok '全部完成。'
 Write-Host @"
 
   推理端点     $servedUrl/v1        (OpenAI 兼容)
-  DSH Web      dsh web --no-open --port 3080
+  DSH Web      dsh --profile web --no-open --port 3080
   DSH 单次任务 dsh --profile headless '你好'
+  DSH 本体     官方文档站下载 Windows 安装包双击安装（实机验证）：
+               https://deepseek-harness.github.io/deepseek-harness/
+               装完在应用菜单「管理 dsh 命令… → 安装」，开新终端才能敲到 dsh
   健康检查     pwsh -File scripts\07-healthcheck.ps1
   基准测试     pwsh -File scripts\06-bench.ps1
   LoRA 微调    bash scripts/10-finetune.sh   (实验性：训练必须在 Linux 侧，产物 GGUF 拷回本机用 Strata 部署)

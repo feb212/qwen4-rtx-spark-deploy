@@ -152,6 +152,9 @@ NVIDIA 端口指南 *Power Management* 一节的三个事实：
   的 x64 路线判了死刑，**实测推翻了这个推断**：Strata 的 Windows x64 版在 Spark 上安装、
   启动、部署 Qwen4 全部正常（用户实机验证）。Prism 只翻译 CPU 指令，GPU 代码原生执行
   （NVIDIA 端口指南 umacuda 一节），代价是 CPU 侧的模拟开销，**具体吞吐损失没有一手数字**。
+  2026-12-09 实机单次回报：UD-Q4_K_XL / 256K ctx / **约 100 tok/s**（未固定 prompt、未预热、
+  未记 MTP 开关 ⇒ 只当量级参考，见 UNVERIFIED A20）。想量化模拟代价，用 `-Engine llama`
+  （原生 arm64 llama.cpp）跑**同一 prompt 同一轮数**对照，才有意义。
 - Strata 原生 Windows 的前置：驱动 **≥580.65**（`strata-engine-0.1.73-windows-x86_64-cuda-cuda13`
   清单里的 `min_driver`），setup.exe 装在当前用户下、**不需要管理员权限**（官方 INSTALL.md）。
   引擎家族两个：`strata`（GGUF）与 `strata-q4-lite`（`.strata` packs）。

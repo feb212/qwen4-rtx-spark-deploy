@@ -63,6 +63,10 @@
          "Windows reports about 64 GiB of system RAM while CUDA reports about 110 GiB of VRAM"）。
          ⇒ 本套件的 Strata 路线默认 UD-Q4_K_XL + 64K ctx + k8v4 + --ple q4，并在启动前 Warn；
            显存口径一律以 DXGI 的 DedicatedVideoMemory 为准（见 lib/Hardware.ps1），不信 nvidia-smi。
+         【2026-12-09 实机】这个默认档位在 RTX Spark 64GB 上**真的跑通了**：用户回报 UD-Q4_K_XL、
+           256K 上下文、约 100 tok/s（单次观测、未记录测量方法 ⇒ 只当参考，**不是承诺**，
+           正式数字请自己跑 scripts\06-bench.ps1）。炸的是 Q8@256K，不是 Q4@256K；
+           想把默认 64K 抬到 256K 就显式传 -StrataCtx 262144，自己承担 KV 记账。
       3) 就绪判据只能是 /health 里的 "loaded": true（或 `strata runtime verify --profile N --load
          --wait 300 --output json`、`strata serve --ready-file`）。
          **永远不许拿 strata launch 的退出码当就绪判据** —— 它可以只把模型下载完就 exit 0，
@@ -139,6 +143,8 @@ $script:EngineConst = @{
     StrataHealthUrl   = 'http://127.0.0.1:8080/health'
     StrataModel       = 'UD-Q4_K_XL'      # 起步档（vram_min_gib 22.0，PLE Q4）
     StrataCtx         = 65536             # 故意不是 256K：#8663 的 Q8/256K prefill OOM 就是 256K 档炸的
+                                          # （2026-12-09 实机：UD-Q4_K_XL @256K 可以跑通，所以 256K 不是禁区，
+                                          #   只是默认仍走保守的 64K；要抬自己传 -StrataCtx 262144）
     StrataKv          = 'k8v4'            # 故意不是 fp16：64GB 上 fp16 KV 被禁
     StrataPle         = 'q4'              # 64GB 统一内存算不到 Q8_0，钉死 q4
     ReadyTimeoutSec   = 900               # 首次要读几十 GB，慢是正常的
@@ -386,6 +392,9 @@ function Install-QwsStrataWindows {
         ⇒ 默认把引擎/模型下载交给 Strata 自己；-PrefetchEngine 时本套件只负责**代下并校验**到
         downloads 目录，再由用户在 app 里"I already have the file"指过去 —— 我们**不**把 tar
         直接塞进 components，因为 Strata 用 manifest_sha256 自己记账，硬塞会打乱它的版本管理。
+        【2026-12-09 实机】双击装完后**按 Strata 自己的提示下载引擎**即可跑通，但**需要代理**
+        （用户原话"需要魔法网络"）⇒ 网络受限时用 -PrefetchEngine 离线代下，或先配好 HTTP(S)_PROXY
+        / TUN 模式再点 Download。
     .PARAMETER Silent
         传 NSIS 的 /S 静默安装。NSIS 标准开关（tauri.conf.json 里 bundle.targets 含 nsis、
         installMode=currentUser），但**本套件没有实机跑过这条** ⇒ UNVERIFIED。

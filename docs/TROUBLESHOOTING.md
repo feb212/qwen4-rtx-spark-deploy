@@ -162,6 +162,18 @@
 - **原因**：无以太网口 + Wi-Fi 7 环境下的传输通道问题；xet 后端在弱网下更难恢复。
 - **修法**：保持 `HF_HUB_DISABLE_XET=1`（套件默认）；重跑下载脚本续传。
 
+### 5.3 Strata 装好了，但引擎/权重**一直下载不完**（最常见）
+- **原因**：**这一步需要代理**。2026-12-09 实机结论：双击装完 setup.exe 后，引擎是**由 Strata app
+  自己提示下载**的，用户原话"**需要魔法网络**"。代理没配对，表现就是"卡在下载"，很容易被误判成"装不上"。
+- **修法**：按 DSH 官方 `network-proxy.zh.md` 的口径，**"系统代理"对命令行工具不存在**——
+  Clash/v2rayN 的"系统代理"开关只写 Windows 那套设置，curl/pip/DSH 全都读不到。两条可选路：
+  1. 导出变量（用**HTTP** 端口，**不要用 `socks5://`**，DSH 不支持 SOCKS，会静默转直连）：
+     `$env:HTTPS_PROXY='http://127.0.0.1:7890'; $env:HTTP_PROXY='http://127.0.0.1:7890'`；
+  2. 或者开客户端的 **TUN / 虚拟网卡模式**（对所有程序生效，最省事）。
+- **离线兜底**：`pwsh -File install.ps1 -Stage engine -PrefetchEngine` 由套件代下引擎 tar 并校验
+  sha256（`565f9ef0…79b186`）到 `downloads\`，再在 app 里点 **"I already have the file"** 指过去。
+- **别做的事**：不要手改 `components\` 目录去"塞"引擎 —— Strata 用 `manifest_sha256` 自己记账，硬塞会打乱版本管理。
+
 ## 6. 微调（实验性，在另一台 Linux 机器上）
 
 > `10-finetune.sh` / `11-export-gguf.sh` 是**实验性**路径：原生 Windows-on-Arm 的 PyTorch+CUDA
@@ -190,15 +202,37 @@
   注意 profile 覆盖是**整份替换**不是深合并，手改时整份带上必需键。
 
 ### 7.2 本地 API 调用走了代理 / 超时
-- **原因**：系统代理劫持 127.0.0.1；且 DSH 的 NO_PROXY **不支持 CIDR 和 SOCKS**。
-- **修法**：`NO_PROXY` 逐项写 `127.0.0.1,localhost,::1`。另注意代理密码会以明文传给子命令，
-  谨慎设置。
+- **原因**：全局 `HTTP(S)_PROXY` 把子进程的请求也带走了；另外 DSH 的 `NO_PROXY` **不支持 CIDR**
+  （写 `10.0.0.0/8` 不生效）与 **SOCKS**。
+- **修法**：官方口径是 **"不需要列出 `localhost` 或 `127.0.0.1`。DSH 始终绕过 loopback"** ⇒ 对 DSH 本身
+  这不是必需项；本套件仍写 `NO_PROXY=127.0.0.1,localhost,::1`，只为给 curl/git 这类**子进程**兜底，
+  写错也不会让 DSH 变慢。真要按域名放行，用裸域名或 `*.example.com`。
+  另注意**代理 URL 里的密码会到达每条子命令** ⇒ 用本地无凭据入口，别用带账号的企业代理。
+- **自检**（官方方法）：`dsh --profile headless "fetch https://example.com and tell me the page title"`；
+  再 `dsh --dump-config` 复核解析到的地址。
 
 ### 7.3 担心日志外传
 - **原因**：DSH 的 `session-log-deepseek` 插件**默认开启**，把日志后缀上传到 deepseek.com；
   另有 OTel collector（dsh-otel-collector.deepseeksvc.com/v1/logs）。
 - **修法**：用套件生成的配置（显式关 session-log-deepseek、plugin-package-inventory-deepseek、
-  remote-config），并用 `dsh --dump-config` 复核。
+  remote-config），并用 `dsh --dump-config` 复核。注意**遥测不走代理**（直连），所以在断外网的机器上
+  它只会一直失败；想彻底关掉就 `DSH_TELEMETRY_MODE=DISABLED`（套件已写进 `$DSH_HOME\.env`）。
+
+### 7.4 双击装完 Desktop，终端里却 `dsh` 不是内部或外部命令
+- **原因**：Desktop 是 Electron 壳，**装完不等于把 `dsh` 命令注册进 PATH**；注册动作在应用菜单里。
+- **修法**（2026-12-09 实机验证的顺序）：
+  1. 打开 Desktop → 应用菜单「**管理 dsh 命令… → 安装**」（在「检查更新…」下方；同处还有「修复」）；
+  2. **关掉终端、重开一个新终端**（PATH 是注册进当前用户环境的，旧终端读不到）；
+  3. `dsh --version` 有输出即成功；然后 `dsh --profile web --no-open --port 3080`。
+  官方原话：*"命令复用 Desktop 已安装的运行时和普通 dsh CLI，**Desktop 应用关闭后也可以使用**"* ⇒
+  **不需要装 node/npm**。Windows 是把命令注册到**当前用户 PATH**，所以换用户登录会敲不到。
+- **仍找不到**：检查 `%APPDATA%\@deepseek-ai\dsh-desktop` 是否存在，并在「管理 dsh 命令…」里点「修复」；
+  解压类失败看 `%LOCALAPPDATA%\@deepseek-aidsh-desktop-updater\installer-logs\extract-failure-*.log`。
+- **备胎**（没装 Desktop 时才用，需 node `^24.22.3 || >=26.13.1`，**未实机验证**）：
+  `npm i -g @deepseek-ai/dsh@0.2.3-alpha.4`。
+- **下载入口**：官方 `dsh-v*` 的 **GitHub Release 不带 assets**（实测 `assets: 0`），安装包走带随机前缀的
+  对象存储 ⇒ 从**文档站** `https://deepseek-harness.github.io/deepseek-harness/` 点进去下，别信搜索引擎
+  给出的固定直链（本套件也因此不写死 URL，见 UNVERIFIED A23）。
 
 ## 8. 还是不行？
 

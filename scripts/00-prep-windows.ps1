@@ -57,6 +57,13 @@
        （64GB 机器的官方预设最高 36GB）。能不能设、怎么设，取决于 OEM 固件 —— 见脚本内提示，
        标了现场核对。
 
+    9) 代理（2026-12-09 实机：下载引擎"需要魔法网络"）
+       只做**只读检查**：有没有导出 HTTP_PROXY / HTTPS_PROXY，值里是不是 socks5://（DSH 不支持 SOCKS，
+       会静默转直连），URL 里有没有带凭据（密码会到达每条子命令），NO_PROXY 有没有写 CIDR（不生效）。
+       一手依据是 DSH 的 docs/user/guide/network-proxy.zh.md：**不存在统一的"系统代理"**，
+       Clash 的"系统代理"开关只写 OS 设置、命令行工具永远看不到 ⇒ 要么导出环境变量，要么开 TUN。
+       本脚本**不改**任何代理设置；离线机器另有 install.ps1 -Stage engine -PrefetchEngine 兜底。
+
 .NOTES
     需要管理员权限才能 -Apply。默认不带 -Apply 时是纯只读体检，可以放心先跑一遍。
 .EXAMPLE
@@ -378,6 +385,55 @@ if ($hwSnap) {
         Warn '  改完重跑本脚本，确认 DXGI 的 DedicatedVideoMemory 真的变了才算数（nvidia-smi 不算）。'
     }
 }
+
+# ------------------------------------------------------------------ 9. 代理（下载引擎/权重要翻墙，只读检查）
+Log '检查代理设置（Strata 的引擎下载实机需要代理）'
+# 一手依据（DSH 仓库 docs/user/guide/network-proxy.zh.md）：**不存在"系统代理"这个统一入口**，
+# 三套互不相干的机制 —— OS 代理设置（只有读 WinHTTP/WinINet 的程序看）、HTTP_PROXY/HTTPS_PROXY
+# 环境变量（curl/pip/npm/HF/DSH 读）、TUN 虚拟网卡（所有程序）。Clash/v2rayN 的"系统代理"开关
+# **只写第一套** ⇒ 命令行工具永远看不到它。CIDR 不支持；**SOCKS 不支持**（socks5:// 被跳过转直连）。
+# 实机结论（2026-12-09）：Strata 双击装完后**按 app 提示下载引擎**这一步"需要魔法网络"，
+# 代理没配对的表现就是"卡在下载"，很容易被误判成"装不上"。本节**只读不改**。
+$proxyVars = 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY'
+$proxySet = @()
+foreach ($v in $proxyVars) {
+    $val = [Environment]::GetEnvironmentVariable($v, 'Process')
+    if (-not $val) { $val = [Environment]::GetEnvironmentVariable($v, 'User') }
+    if (-not $val) { $val = [Environment]::GetEnvironmentVariable($v, 'Machine') }
+    if ($val) { $proxySet += [pscustomobject]@{ Name = $v; Value = $val } }
+}
+if ($proxySet.Count -eq 0) {
+    Warn '当前没有设置 HTTP_PROXY / HTTPS_PROXY。国内网络下 Strata 的引擎下载与 HF 权重下载大概率卡住。'
+    Warn '  两种做法（任选其一）：'
+    Warn '    A) 导出变量并用代理软件的 **HTTP** 端口：'
+    Warn "       `$env:HTTP_PROXY='http://127.0.0.1:7890'; `$env:HTTPS_PROXY='http://127.0.0.1:7890'"
+    Warn '    B) 开代理客户端的 **TUN / 虚拟网卡模式**（对所有程序生效，最省事）。'
+    Warn '  只是给 dsh 用的话，可以写进 $DSH_HOME\.env（默认 ~\.dsh\.env），别污染全局环境；'
+    Warn '  **导出的环境变量优先于 .env**。'
+    Warn '  离线机器：pwsh -File install.ps1 -Stage engine -PrefetchEngine 代下并校验 sha256，'
+    Warn '  再在 Strata app 里点 "I already have the file"。'
+} else {
+    foreach ($p in $proxySet) {
+        # 只报主机端口，别把 URL 里的账号密码打印到屏幕上（DSH 官方也提醒密码会到达每条子命令）。
+        $shown = ($p.Value -replace '://[^@/]*@', '://***@')
+        Info "$($p.Name) = $shown"
+        if ($p.Value -match '(?i)^socks(5[h]?)?://') {
+            Bad "$($p.Name) 用的是 SOCKS 协议：DSH **不支持 SOCKS**，socks5:// 会被报告并跳过、整条转直连。"
+            Bad '  改成代理软件的 HTTP 端口（Clash 默认 http://127.0.0.1:7890）。'
+            $script:blockers.Add("$($p.Name) 使用了不受支持的 SOCKS 协议")
+        }
+        if ($p.Value -match '@') {
+            Warn "$($p.Name) 的 URL 里带凭据：代理密码会到达每一条子进程命令，建议换本地无凭据入口。"
+        }
+    }
+    $noProxy = [Environment]::GetEnvironmentVariable('NO_PROXY', 'Process')
+    if (-not $noProxy) { $noProxy = [Environment]::GetEnvironmentVariable('NO_PROXY', 'User') }
+    if ($noProxy -match '/') {
+        Warn "NO_PROXY 里有 CIDR 写法（$noProxy）：DSH 不支持网段，这些条目**不生效**，改用裸域名或 *.example.com。"
+    }
+    Info '自检（官方方法，30 秒）：dsh --profile headless "fetch https://example.com and tell me the page title"'
+}
+Info 'DSH 的遥测 OTLP **不走代理**（直连），断外网时它只会一直失败；套件已写 DSH_TELEMETRY_MODE=DISABLED。'
 
 # ------------------------------------------------------------------ 汇总
 Write-Host ''
